@@ -1,6 +1,7 @@
 # SahayakAI 3D
 
 [![CI](https://github.com/gudupallyakshayareddy/sahayakai-3d/actions/workflows/ci.yml/badge.svg)](https://github.com/gudupallyakshayareddy/sahayakai-3d/actions/workflows/ci.yml)
+[![Live demo](https://img.shields.io/badge/live%20demo-sahayakai--3d.onrender.com-36E0C2?style=flat-square)](https://sahayakai-3d.onrender.com)
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/gudupallyakshayareddy/sahayakai-3d)
 
 **Every scheme. Every language. One voice.**
@@ -71,6 +72,8 @@ npm run dev
 ## Deploy
 
 The app is a **single Node web service**: Express serves both `/api/*` and the built frontend from `dist/`, so one host is enough.
+
+> **Live demo:** **https://sahayakai-3d.onrender.com** — anyone with the link can open it, no GitHub account needed. It runs on Render's free tier, so the first visit after a period of inactivity can take 30–60 seconds while the service wakes up; just wait on the loading screen and it will open. Collaborators on GitHub get the **source code**; the running site is this Render URL (not GitHub Pages or `localhost`).
 
 | Target | What it does |
 | --- | --- |
