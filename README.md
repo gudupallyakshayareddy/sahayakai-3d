@@ -1,5 +1,8 @@
 # SahayakAI 3D
 
+[![CI](https://github.com/gudupallyakshayareddy/sahayakai-3d/actions/workflows/ci.yml/badge.svg)](https://github.com/gudupallyakshayareddy/sahayakai-3d/actions/workflows/ci.yml)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/gudupallyakshayareddy/sahayakai-3d)
+
 **Every scheme. Every language. One voice.**
 
 A voice-first, multilingual (English · हिंदी · తెలుగు) government-scheme assistant with an interactive 3D "Sahayak Core" and a fully clickable 2D fallback when WebGL isn't available.
@@ -62,6 +65,26 @@ npm run dev
 | `npm run build` | `tsc --noEmit` + production Vite build into `dist/` |
 | `npm start` | Production server (API + static `dist/`) |
 | `npm run preview` | Preview the production build with Vite |
+
+---
+
+## Deploy
+
+The app is a **single Node web service**: Express serves both `/api/*` and the built frontend from `dist/`, so one host is enough.
+
+| Target | What it does |
+| --- | --- |
+| **GitHub** | Source, issues and pull requests live at [gudupallyakshayareddy/sahayakai-3d](https://github.com/gudupallyakshayareddy/sahayakai-3d). Every push to `main` runs the [CI workflow](.github/workflows/ci.yml) — `npm ci`, type-check + production build, then a live API smoke test (config, Hindi schemes, guest auth, SSE chat, static frontend). |
+| **Render (one-click)** | The repo ships [`render.yaml`](render.yaml), a Render Blueprint that creates a free Node 24 web service with `npm ci && npm run build`, `npm start`, health check `/api/config`, generated `JWT_SECRET`, `TRUST_PROXY=1` and `DEMO_MODE=true`. Click **Deploy to Render** above, or use *New + → Blueprint* in the Render dashboard and pick this repo. |
+| **Other hosts (Railway, Fly.io, VPS)** | Build `npm ci && npm run build`, start `npm start` (`PORT` is respected), Node **24+** required (`node:sqlite`). Set `JWT_SECRET` and `TRUST_PROXY=1` when behind a proxy. |
+
+**Free-instance notes**
+
+- Ollama and faster-whisper are not installed on the host, so answers and voice use the built-in **demo fallbacks** — keep `DEMO_MODE=true` (as in `render.yaml`) for the hosted demo to work without local AI.
+- The hosted filesystem is ephemeral: SQLite accounts and saved chats reset on restart/redeploy.
+- To enable real **Continue with Google**, add `GOOGLE_CLIENT_ID` in the host's environment settings and register the deployed origin (e.g. `https://<service>.onrender.com`) as an Authorized JavaScript origin in Google Cloud Console.
+
+> **Why not GitHub Pages?** GitHub Pages hosts static files only — it cannot run the Express API, SQLite database, or SSE chat stream. Use Render (or any Node host) for a live demo, and GitHub for the source, CI and blueprint.
 
 ---
 

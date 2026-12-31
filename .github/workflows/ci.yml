@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    name: Build & API smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and build
+        run: npm run build
+
+      - name: API smoke test (config, localized schemes, guest auth, SSE chat)
+        run: |
+          set -euo pipefail
+          node server/index.js > server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/api/config > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+
+          echo "— /api/config"
+          curl -fsS http://127.0.0.1:8787/api/config | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(j.appName!=='SahayakAI 3D')process.exit(1);console.log('app:',j.appName,'| demoMode:',j.demoMode)})"
+
+          echo "— /api/schemes?lang=hi"
+          curl -fsS "http://127.0.0.1:8787/api/schemes?lang=hi" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!Array.isArray(j.schemes)||j.schemes.length!==9)process.exit(1);console.log('schemes:',j.schemes.length)})"
+
+          echo "— /api/auth/guest + /api/chat/stream"
+          TOKEN=$(curl -fsS -X POST http://127.0.0.1:8787/api/auth/guest \
+            -H 'Content-Type: application/json' -d '{}' \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.token)process.exit(1);process.stdout.write(j.token)})")
+
+          curl -fsS -N -X POST http://127.0.0.1:8787/api/chat/stream \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d '{"message":"I am a farmer, what schemes can help me?","lang":"en"}' > stream.txt
+
+          grep -q '^event: delta' stream.txt
+          grep -q '^event: done' stream.txt
+          node -e "
+            const fs = require('node:fs');
+            const raw = fs.readFileSync('stream.txt', 'utf8');
+            const blocks = raw.split(/\n\n/).filter((b) => b.startsWith('event: done'));
+            const data = blocks[0].split('\n').find((l) => l.startsWith('data: '));
+            const done = JSON.parse(data.slice(6));
+            if (!done.reply || !Array.isArray(done.matches)) process.exit(1);
+            console.log('SSE done | reply chars:', done.reply.length, '| matches:', done.matches.map((m) => m.shortName).join(', '));
+          "
+
+          echo "— static frontend (dist/)"
+          curl -fsS http://127.0.0.1:8787/ | grep -q 'id="root"'
+          echo "index ok"
+
+      - name: Server log (on failure)
+        if: failure()
+        run: cat server.log || true

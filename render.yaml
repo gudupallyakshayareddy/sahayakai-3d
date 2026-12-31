@@ -1,0 +1,34 @@
+# Render Blueprint — one-click deploy of the full SahayakAI 3D app.
+#
+# How to use:
+#   1. Push this repository to GitHub.
+#   2. On https://dashboard.render.com → "New +" → "Blueprint" → pick this repo.
+#   3. Render reads this file, builds with `npm ci && npm run build`, and serves
+#      the API + built frontend from a single Node web service.
+#
+# Notes for the free instance:
+#   - Ollama and faster-whisper are not available, so answers/voice use the
+#     built-in demo fallbacks. That requires DEMO_MODE=true (kept below).
+#   - The filesystem is ephemeral: the SQLite database (accounts, saved chats)
+#     resets whenever the service restarts or redeploys.
+#   - To enable real "Continue with Google", add GOOGLE_CLIENT_ID in the Render
+#     dashboard and register your https://<service>.onrender.com origin in
+#     Google Cloud Console (Authorized JavaScript origins).
+services:
+  - type: web
+    name: sahayakai-3d
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/config
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: DEMO_MODE
+        value: "true"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: JWT_SECRET
+        generateValue: true
