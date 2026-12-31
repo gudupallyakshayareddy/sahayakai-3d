@@ -59,7 +59,7 @@ jobs:
             if (!j.counts || j.results.length !== 9) process.exit(1);
             if (j.counts.eligible !== 1 || j.counts.likely !== 4 || j.counts.notEligible !== 4) process.exit(1);
             const pm = j.results.find((r) => r.schemeId === 'pm-kisan');
-            if (!pm || pm.status !== 'likely' || !Array.isArray(pm.reasons) || pm.reasons.length < 1) process.exit(1);
+            if (!pm || pm.status !== 'likely' || !Array.isArray(pm.checks) || pm.checks.length < 1 || !pm.topReason) process.exit(1);
             if (!/[\u0900-\u097F]/.test(pm.topReason || '')) process.exit(1);
             console.log('eligibility | eligible:', j.counts.eligible, '| likely:', j.counts.likely, '| not eligible:', j.counts.notEligible, '| pm-kisan:', pm.status, '| localized reason ok');
           "
