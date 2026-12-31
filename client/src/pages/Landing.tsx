@@ -40,7 +40,9 @@ import { useAuth } from '../context/AuthContext';
 import { fetchSchemes, type Language, type Scheme } from '../lib/api';
 import { CATEGORIES, LANGS, type CategoryId } from '../lib/constants';
 import { loadStoredLang, makeT, storeLang, type TFunction, type TKey } from '../lib/i18n';
+import { makeAdvT } from '../lib/i18n-advanced';
 import { useTheme } from '../lib/theme';
+import AccessibilityMenu from '../components/AccessibilityMenu';
 import CountdownOverlay from '../components/CountdownOverlay';
 import SchemeModal from '../components/SchemeModal';
 import SceneBoundary from '../components/SceneBoundary';
@@ -237,6 +239,7 @@ export default function Landing() {
   const [theme, toggleTheme] = useTheme();
   const [lang, setLang] = useState<Language>(() => loadStoredLang());
   const t = useMemo(() => makeT(lang), [lang]);
+  const ta = useMemo(() => makeAdvT(lang), [lang]);
 
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -380,6 +383,7 @@ export default function Landing() {
             <button type="button" className="icon-btn" onClick={toggleTheme} aria-label="Toggle colour theme">
               {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
             </button>
+            <AccessibilityMenu lang={lang} ta={ta} />
             {user ? (
               <button type="button" className="btn btn-primary btn-sm nav-cta" onClick={() => navigate('/home')}>
                 {t('nav.openApp')} <ArrowRight size={16} />

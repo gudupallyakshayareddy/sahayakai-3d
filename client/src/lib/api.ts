@@ -86,6 +86,64 @@ export interface AppConfig {
   assistant: { ollamaUrl: string; ollamaModel: string; demoMode: boolean };
 }
 
+export type Occupation =
+  | 'farmer'
+  | 'student'
+  | 'worker'
+  | 'artisan'
+  | 'business'
+  | 'salaried'
+  | 'homemaker'
+  | 'retired'
+  | 'unemployed';
+
+export type Gender = 'male' | 'female' | 'other';
+export type Area = 'rural' | 'urban';
+export type EligibilityStatus = 'eligible' | 'likely' | 'not_eligible';
+
+export interface EligibilityInput {
+  age: number;
+  gender: Gender;
+  occupation: Occupation;
+  annualIncome: number;
+  area: Area;
+  hasAadhaar: boolean;
+  hasBankAccount: boolean;
+  epfoEsicMember: boolean;
+  isTaxPayer: boolean;
+  hasPuccaHouse: boolean;
+  girlChildUnder10: boolean;
+  language: Language;
+}
+
+export interface EligibilityCheck {
+  /** true = rule met, false = rule not met, null = needs manual verification. */
+  ok: boolean | null;
+  text: string;
+}
+
+export interface EligibilityResult {
+  schemeId: string;
+  name: string;
+  shortName: string;
+  category: string;
+  color: string;
+  tagline: string;
+  documents: string[];
+  url: string;
+  lastReviewed: string;
+  status: EligibilityStatus;
+  checks: EligibilityCheck[];
+  topReason: string;
+  reasonLine: string;
+}
+
+export interface EligibilityResponse {
+  language: Language;
+  counts: { eligible: number; likely: number; notEligible: number };
+  results: EligibilityResult[];
+}
+
 export interface SavedSessionSummary {
   id: string;
   title: string;
@@ -168,6 +226,11 @@ export async function apiPublic<T>(path: string, options: RequestInit = {}): Pro
 export async function fetchSchemes(lang: Language): Promise<Scheme[]> {
   const r = await apiPublic<{ schemes: Scheme[] }>(`/schemes?lang=${encodeURIComponent(lang)}`);
   return r.schemes || [];
+}
+
+/** Rule-based eligibility guidance. Public and stateless: nothing is stored server-side. */
+export async function checkEligibility(input: EligibilityInput): Promise<EligibilityResponse> {
+  return apiPublic<EligibilityResponse>('/eligibility', { method: 'POST', body: JSON.stringify(input) });
 }
 
 export interface ChatStreamInput {

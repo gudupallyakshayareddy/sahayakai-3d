@@ -16,6 +16,7 @@ import {
   verifyPassword, upsertOAuthUser, verifyGoogleCredential,
 } from './auth.js';
 import { CATEGORIES, SCHEMES, publicScheme } from './schemes.js';
+import { computeEligibility, OCCUPATIONS, GENDERS, AREAS } from './eligibility.js';
 import { answerQuestion, answerQuestionStream, getAssistantConfig } from './assistant.js';
 import { transcribeAudio, getWhisperConfig } from './whisper.js';
 import { checkInjection, safeRefusal } from './guard.js';
@@ -106,6 +107,20 @@ const chatSchema = z.object({
   language: z.enum(['en', 'hi', 'te']).optional().default('en'),
   history: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(3000) })).max(20).optional().default([]),
 });
+const eligibilitySchema = z.object({
+  age: z.number().int().min(0, 'Age must be between 0 and 120').max(120, 'Age must be between 0 and 120'),
+  gender: z.enum(GENDERS).optional().default('other'),
+  occupation: z.enum(OCCUPATIONS),
+  annualIncome: z.number().min(0, 'Income cannot be negative').max(100000000).optional().default(0),
+  area: z.enum(AREAS).optional().default('rural'),
+  hasAadhaar: z.boolean().optional().default(false),
+  hasBankAccount: z.boolean().optional().default(false),
+  epfoEsicMember: z.boolean().optional().default(false),
+  isTaxPayer: z.boolean().optional().default(false),
+  hasPuccaHouse: z.boolean().optional().default(false),
+  girlChildUnder10: z.boolean().optional().default(false),
+  language: z.enum(['en', 'hi', 'te']).optional().default('en'),
+});
 const sessionSchema = z.object({
   id: z.string().uuid().optional(),
   title: z.string().trim().max(100).optional(),
@@ -144,6 +159,12 @@ app.get('/api/schemes', (req, res) => {
   const raw = String(req.query.lang || 'en').toLowerCase();
   const language = raw === 'hi' || raw === 'te' ? raw : 'en';
   res.json({ categories: CATEGORIES, language, schemes: SCHEMES.map((s) => publicScheme(s, language)) });
+});
+
+// Transparent, rule-based eligibility guidance. Nothing from the request is stored.
+app.post('/api/eligibility', (req, res) => {
+  const body = parseOrThrow(eligibilitySchema, req.body);
+  res.json(computeEligibility(body));
 });
 
 // ---------- auth ----------

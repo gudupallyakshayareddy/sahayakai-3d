@@ -1,8 +1,12 @@
 import { SCHEMES, localizeScheme } from './schemes.js';
 
-// Lightweight multilingual BM25-style sparse retrieval built from scratch.
-// Returns matched keywords + fields so the UI can explain *why* a scheme was retrieved.
-// Good enough for a starter pack; swap for a real vector store + reranker in production.
+// Hybrid multilingual retrieval for the curated scheme pack:
+//   1. BM25 over a multilingual token stream (English + Hindi + Telugu fields)
+//   2. Concept expansion — a synonym / translation graph maps farmer ↔ kisan ↔ रైతు …
+//   3. Fuzzy matching — Levenshtein-1 lookup catches typos and transliteration variants
+//   4. Light reranking — category intent, exact short-name mentions and query coverage
+// Every result keeps the original user keywords + matched fields so the UI can
+// explain *why* a scheme was retrieved. No external service or API key is needed.
 
 const STOPWORDS = new Set([
   // English function words + question filler
@@ -14,9 +18,11 @@ const STOPWORDS = new Set([
   'do', 'does', 'did', 'need', 'needs', 'want', 'please', 'tell', 'give', 'explain',
   'show', 'list', 'find', 'get', 'know', 'information', 'details', 'help', 'like',
   'scheme', 'schemes', 'yojana', 'yojna', 'sarkari', 'government', 'govt', 'india',
+  'available', 'eligible', 'eligibility', 'apply', 'benefit', 'benefits', 'much', 'many',
   // Hinglish (romanised Hindi)
   'ke', 'ki', 'ka', 'ko', 'se', 'me', 'mein', 'hai', 'hain', 'kya', 'kaise', 'mujhe',
   'mere', 'mera', 'liye', 'aur', 'ek', 'ye', 'yeh', 'wala', 'wali', 'konsa', 'kaun',
+  'kis', 'kaunse', 'kitna', 'chahiye', 'batao', 'bataiye', 'mil', 'sakta', 'sakti',
   // Hindi (Devanagari) — postpositions, auxiliaries, question words
   'स्कीम', 'योजना', 'योजनाएँ', 'योजनाएं',
   'कैसे', 'क्या', 'मुझे', 'मेरे', 'मेरा', 'मेरी', 'हमें', 'आपको', 'के', 'की', 'का', 'को',
@@ -40,6 +46,33 @@ function tokenize(text) {
   const raw = String(text).toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) || [];
   return raw.filter((t) => t.length > 1 && !STOPWORDS.has(t));
 }
+
+/* ------------------------- concept (synonym) graph ------------------------- */
+// Each row lists equivalent ways citizens ask for the same idea across English,
+// Hinglish, Hindi and Telugu. Tokens in a row expand to the other tokens in the
+// same row (at a lower weight) when no exact term is found.
+const CONCEPT_GROUPS = [
+  ['farmer', 'farmers', 'kisan', 'kisano', 'krishak', 'kheti', 'khedut', 'raithu', 'rythu', 'agriculture', 'agri', 'farming', 'crop', 'crops', 'cultivable', 'landholding', 'किसान', 'खेत', 'खेती', 'कृषि', 'कृषक', 'రైతు', 'రైతులు', 'వ్యవసాయం', 'వ్యవసాయ', 'పంట', 'పంటలు', 'భూమి'],
+  ['student', 'students', 'scholarship', 'scholarships', 'college', 'school', 'education', 'fees', 'fee', 'padhai', 'padh', 'chhatravriti', 'chatravriti', 'scholar', 'vidyarthi', 'course', 'studies', 'study', 'छात्र', 'छात्रा', 'छात्रवृत्ति', 'शिक्षा', 'स्कॉलरशिप', 'विद्यार्थी', 'पढ़ाई', 'फीस', 'విద్యార్థి', 'విద్యార్థులు', 'చదువు', 'విద్య', 'స్కాలర్', 'స్కాలర్షిప్', 'ఫీజు', 'ఫీజులు', 'కళాశాల'],
+  ['health', 'hospital', 'hospitals', 'medical', 'treatment', 'insurance', 'ayushman', 'pmjay', 'ilaaj', 'bima', 'beema', 'card', 'surgery', 'illness', 'disease', 'स्वास्थ्य', 'इलाज', 'अस्पताल', 'आयुष्मान', 'बीमा', 'स्वास्थ', 'आरोग्य', 'ఆరోగ్యం', 'ఆరోగ్య', 'ఆసుపత్రి', 'చికిత్స', 'భీమా', 'బీమా', 'వైద్యం'],
+  ['house', 'houses', 'housing', 'awas', 'home', 'ghar', 'makan', 'makaan', 'gramin', 'pucca', 'puka', 'rural', 'village', 'griha', 'illu', 'घर', 'आवास', 'मकान', 'ग्रामीण', 'पक्का', 'గృహం', 'గృహ', 'ఇల్లు', 'ఇళ్లు', 'నివాసం', 'గ్రామీణ', 'పక్కా'],
+  ['girl', 'girls', 'daughter', 'beti', 'women', 'woman', 'sukanya', 'ladki', 'bachat', 'savings', 'बेटी', 'लड़की', 'बालिका', 'महिला', 'महिलाएं', 'बचत', 'सुकन्या', 'ఆడపిల్ల', 'పిల్లలు', 'కుమార్తె', 'మహిళ', 'మహిళలు', 'పొదుపు', 'సుకన్య'],
+  ['worker', 'workers', 'labour', 'labor', 'labourer', 'unorganised', 'unorganized', 'daily', 'wage', 'wages', 'migrant', 'eshram', 'shram', 'shramik', 'mazdoor', 'majdoor', 'kaamgar', 'कामगार', 'मजदूर', 'मज़दूर', 'श्रमिक', 'असंगठित', 'दिहाड़ी', 'श्रम', 'కూలీ', 'కూలీలు', 'శ్రామికుడు', 'శ్రామికులు', 'అసంఘటిత', 'పనివాడు', 'కార్మికుడు'],
+  ['pension', 'retirement', 'retire', 'atal', 'apy', 'old', 'age', 'budhapa', 'pensan', 'पेंशन', 'बुढ़ापा', 'वृद्धावस्था', 'सेवानिवृत्ति', 'రిటైర్మెంట్', 'పెన్షన్', 'వృద్ధాప్య', 'వృద్ధాప్యం'],
+  ['loan', 'loans', 'business', 'mudra', 'shop', 'dukaan', 'dukan', 'enterprise', 'vyapar', 'vyvsaay', 'bazaar', 'startup', 'self', 'employed', 'credit', 'व्यापार', 'लोन', 'ऋण', 'दुकान', 'उद्यम', 'स्वरोजगार', 'వ్యాపారం', 'వ్యాపార', 'రుణం', 'రుణాలు', 'దుకాణం', 'సంస్థ'],
+  ['artisan', 'artisans', 'craft', 'crafts', 'craftsperson', 'craftspeople', 'carpenter', 'tailor', 'potter', 'weaver', 'vishwakarma', 'vishwakrma', 'कारीगर', 'दस्तकार', 'शिल्पी', 'बढ़ई', 'दर्जी', 'कुम्हार', 'हस्तशिल्प', 'వడ్రంగి', 'చేతివృత్తి', 'కళాకారుడు', 'కళాకారులు', 'వడ్డీ'],
+];
+
+const EXPANSIONS = new Map();
+for (const group of CONCEPT_GROUPS) {
+  for (const term of group) {
+    const set = EXPANSIONS.get(term) || new Set();
+    for (const other of group) if (other !== term) set.add(other);
+    EXPANSIONS.set(term, set);
+  }
+}
+
+/* ------------------------------ index build ------------------------------ */
 
 function fieldMap(scheme) {
   const hi = localizeScheme(scheme, 'hi');
@@ -89,7 +122,14 @@ const DOCS = SCHEMES.map((scheme) => {
   ];
   const tf = new Map();
   for (const t of weighted) tf.set(t, (tf.get(t) || 0) + 1);
-  return { scheme, tf, fieldSets, fieldCount: fieldTexts.length, length: weighted.length };
+  return {
+    scheme,
+    tf,
+    fieldSets,
+    fieldCount: fieldTexts.length,
+    length: weighted.length,
+    shortNorm: scheme.shortName.toLowerCase(),
+  };
 });
 
 const N = DOCS.length;
@@ -98,46 +138,145 @@ const DF = new Map();
 for (const d of DOCS) {
   for (const t of d.tf.keys()) DF.set(t, (DF.get(t) || 0) + 1);
 }
+const VOCAB = [...DF.keys()].filter((t) => t.length >= 4);
 
 function idf(term) {
   const df = DF.get(term) || 0;
   return Math.log(1 + (N - df + 0.5) / (df + 0.5));
 }
 
+/* ------------------------------ fuzzy lookup ------------------------------ */
+
+/** Bounded Levenshtein distance (returns max+1 once the budget is exceeded). */
+function editDistance(a, b, max = 1) {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = new Array(b.length + 1);
+  let curr = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > max) return max + 1;
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.length];
+}
+
+function fuzzyNeighbours(term) {
+  if (term.length < 4 || DF.has(term)) return [];
+  const budget = term.length >= 8 ? 2 : 1;
+  const found = [];
+  for (const v of VOCAB) {
+    if (Math.abs(v.length - term.length) > budget) continue;
+    // For 2-edit budget require the same first two letters so unrelated words never match.
+    if (budget === 2 && (v[0] !== term[0] || v[1] !== term[1])) continue;
+    if (editDistance(term, v, budget) <= budget) found.push(v);
+  }
+  // Prefer words with the closest length, cap so one typo cannot fan out too far.
+  return found.sort((a, b) => Math.abs(a.length - term.length) - Math.abs(b.length - term.length)).slice(0, 2);
+}
+
+/* -------------------------------- retrieve -------------------------------- */
+
 export function retrieveSchemes(query, limit = 3) {
-  const qTokens = [...new Set(tokenize(query))];
-  if (!qTokens.length) return [];
+  const qLower = String(query || '').toLowerCase();
+  const originals = [...new Set(tokenize(query))];
+  if (!originals.length) return [];
+
+  // weighted expansion map: direct query tokens = 1, concept synonyms < 1, fuzzy fixes < 1
+  const qTerms = new Map();
+  const provenance = new Map(); // original token -> expanded terms it triggered
+  const add = (term, weight) => {
+    if (!DF.has(term)) return;
+    if ((qTerms.get(term) || 0) < weight) qTerms.set(term, weight);
+  };
+  for (const o of originals) {
+    add(o, 1);
+    const expanded = [];
+    for (const syn of EXPANSIONS.get(o) || []) {
+      add(syn, 0.55);
+      if (DF.has(syn)) expanded.push(syn);
+    }
+    for (const near of fuzzyNeighbours(o)) {
+      add(near, 0.5);
+      expanded.push(near);
+    }
+    provenance.set(o, expanded);
+  }
+
+  const qCategory = detectCategory(query);
   const k1 = 1.4;
   const b = 0.7;
+
   const scored = DOCS.map((d) => {
     let score = 0;
     const termScores = [];
-    const terms = [];
     const fieldHits = new Map();
-    for (const term of qTokens) {
+    const matchedOriginal = new Set();
+
+    for (const [term, qWeight] of qTerms) {
       const tf = d.tf.get(term) || 0;
       if (!tf) continue;
       const denom = tf + k1 * (1 - b + b * (d.length / AVGDL));
-      const termScore = idf(term) * ((tf * (k1 + 1)) / denom);
+      const raw = idf(term) * ((tf * (k1 + 1)) / denom);
+      const termScore = raw * qWeight;
       score += termScore;
-      terms.push(term);
       termScores.push([term, termScore]);
+
       for (const [field, set] of Object.entries(d.fieldSets)) {
         if (set.has(term)) {
           const prev = fieldHits.get(field) || 0;
-          fieldHits.set(field, prev + FIELD_WEIGHT[field] * (1 + Math.min(1, termScore)));
+          fieldHits.set(field, prev + FIELD_WEIGHT[field] * qWeight * (1 + Math.min(1, raw)));
         }
       }
     }
+
+    // Which original user keywords explain this hit? (direct or concept/fuzzy synonym)
+    for (const o of originals) {
+      if (d.tf.has(o) || (provenance.get(o) || []).some((t) => d.tf.has(t))) matchedOriginal.add(o);
+    }
+    if (!matchedOriginal.size) {
+      return { scheme: d.scheme, score: 0, matchedTerms: [], matchedFields: [] };
+    }
+
+    // light reranking
+    let boost = 0;
+    const coverage = matchedOriginal.size / originals.length;
+    boost += 0.65 * coverage;
+    if (qCategory && qCategory === d.scheme.category) boost += 0.9;
+    const shortWords = d.shortNorm.split(/\s+/).filter((w) => w.length > 2);
+    if (d.shortNorm && qLower.includes(d.shortNorm)) boost += 2.6;
+    else if (shortWords.length && shortWords.every((w) => qLower.includes(w))) boost += 1.6;
+
+    const finalScore = score + boost;
+    if (finalScore <= 0.2) return { scheme: d.scheme, score: 0, matchedTerms: [], matchedFields: [] };
+
     const matchedFields = [...fieldHits.entries()]
       .sort((a, b2) => b2[1] - a[1])
       .slice(0, 3)
       .map(([field]) => field);
-    terms.sort((a, b2) => idf(b2) - idf(a));
-    return { scheme: d.scheme, score, matchedTerms: terms.slice(0, 5), matchedFields };
+
+    // Show original keywords the citizen actually typed, strongest first.
+    const matchedTerms = [...matchedOriginal]
+      .sort((a, b2) => {
+        const directA = d.tf.has(a) ? 1 : 0;
+        const directB = d.tf.has(b2) ? 1 : 0;
+        if (directA !== directB) return directB - directA;
+        return (DF.has(b2) ? idf(b2) : 0) - (DF.has(a) ? idf(a) : 0);
+      })
+      .slice(0, 5);
+
+    return { scheme: d.scheme, score: finalScore, matchedTerms, matchedFields };
   });
+
   return scored
-    .filter((x) => x.score > 0.15)
+    .filter((x) => x.score > 0.2)
     .sort((a, b2) => b2.score - a.score)
     .slice(0, limit);
 }
@@ -152,3 +291,10 @@ export function detectCategory(text) {
   if (/(worker|labour|labor|artisan|pension|loan|business|मजदूर|श्रमिक|पेंशन|व्यापार|कारीगर|कामगार|కూలీ|పని|పెన్షన్|వ్యాపారం|రుణం)/.test(t)) return 'Workers';
   return null;
 }
+
+/** Small introspection helper used by docs & smoke tests. */
+export const RETRIEVAL_INFO = {
+  concepts: CONCEPT_GROUPS.length,
+  vocab: VOCAB.length,
+  documents: N,
+};

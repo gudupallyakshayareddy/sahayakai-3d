@@ -22,7 +22,9 @@ import { useToast } from '../context/ToastContext';
 import { LANGS } from '../lib/constants';
 import type { Language as LangId } from '../lib/api';
 import { loadStoredLang, makeT, storeLang } from '../lib/i18n';
+import { makeAdvT } from '../lib/i18n-advanced';
 import { useTheme } from '../lib/theme';
+import AccessibilityMenu from '../components/AccessibilityMenu';
 
 declare global {
   interface Window {
@@ -89,6 +91,7 @@ export default function Auth() {
 
   const [lang, setLang] = useState<LangId>(() => loadStoredLang());
   const t = useMemo(() => makeT(lang), [lang]);
+  const ta = useMemo(() => makeAdvT(lang), [lang]);
 
   const initialMode = params.get('mode') === 'signup' ? 'signup' : 'signin';
   const [mode, setMode] = useState<'signin' | 'signup'>(initialMode);
@@ -300,6 +303,7 @@ export default function Auth() {
           <button type="button" className="icon-btn" onClick={toggleTheme} aria-label="Toggle colour theme">
             {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
+          <AccessibilityMenu lang={lang} ta={ta} />
         </div>
       </header>
 

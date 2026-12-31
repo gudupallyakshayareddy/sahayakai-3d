@@ -31,7 +31,7 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
-      - name: API smoke test (config, localized schemes, guest auth, SSE chat)
+      - name: API smoke test (config, localized schemes, eligibility wizard, guest auth, SSE chat)
         run: |
           set -euo pipefail
           node server/index.js > server.log 2>&1 &
@@ -48,6 +48,21 @@ jobs:
 
           echo "— /api/schemes?lang=hi"
           curl -fsS "http://127.0.0.1:8787/api/schemes?lang=hi" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!Array.isArray(j.schemes)||j.schemes.length!==9)process.exit(1);console.log('schemes:',j.schemes.length)})"
+
+          echo "— POST /api/eligibility (Hindi)"
+          curl -fsS -X POST http://127.0.0.1:8787/api/eligibility \
+            -H 'Content-Type: application/json' \
+            -d '{"age":32,"gender":"female","occupation":"farmer","annualIncome":120000,"area":"rural","hasAadhaar":true,"hasBankAccount":true,"girlChildUnder10":true,"language":"hi"}' > eligibility.json
+          node -e "
+            const fs = require('node:fs');
+            const j = JSON.parse(fs.readFileSync('eligibility.json', 'utf8'));
+            if (!j.counts || j.results.length !== 9) process.exit(1);
+            if (j.counts.eligible !== 1 || j.counts.likely !== 4 || j.counts.notEligible !== 4) process.exit(1);
+            const pm = j.results.find((r) => r.schemeId === 'pm-kisan');
+            if (!pm || pm.status !== 'likely' || !Array.isArray(pm.reasons) || pm.reasons.length < 1) process.exit(1);
+            if (!/[\u0900-\u097F]/.test(pm.topReason || '')) process.exit(1);
+            console.log('eligibility | eligible:', j.counts.eligible, '| likely:', j.counts.likely, '| not eligible:', j.counts.notEligible, '| pm-kisan:', pm.status, '| localized reason ok');
+          "
 
           echo "— /api/auth/guest + /api/chat/stream"
           TOKEN=$(curl -fsS -X POST http://127.0.0.1:8787/api/auth/guest \
@@ -67,7 +82,7 @@ jobs:
             const blocks = raw.split(/\n\n/).filter((b) => b.startsWith('event: done'));
             const data = blocks[0].split('\n').find((l) => l.startsWith('data: '));
             const done = JSON.parse(data.slice(6));
-            if (!done.reply || !Array.isArray(done.matches)) process.exit(1);
+            if (!done.reply || !Array.isArray(done.matches) || done.matches.length === 0) process.exit(1);
             console.log('SSE done | reply chars:', done.reply.length, '| matches:', done.matches.map((m) => m.shortName).join(', '));
           "
 

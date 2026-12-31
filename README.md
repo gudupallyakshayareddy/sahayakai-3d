@@ -8,7 +8,7 @@
 
 A voice-first, multilingual (English · हिंदी · తెలుగు) government-scheme assistant with an interactive 3D "Sahayak Core" and a fully clickable 2D fallback when WebGL isn't available.
 
-Built as a GALE capstone starter pack: **9 schemes** across **6 categories** (Education, Health, Farmers, Workers, Women, Housing), with cited answers, saved chats, voice input/replies, local-AI hooks and demo-safe fallbacks.
+Built as a GALE capstone starter pack: **9 schemes** across **6 categories** (Education, Health, Farmers, Workers, Women, Housing), with cited answers, saved chats, voice input/replies, local-AI hooks and demo-safe fallbacks — plus a transparent **Eligibility Wizard**, **side-by-side comparison with printable document checklists**, **hybrid BM25 retrieval**, and **accessibility + voice controls**.
 
 ---
 
@@ -17,7 +17,11 @@ Built as a GALE capstone starter pack: **9 schemes** across **6 categories** (Ed
 | Area | What's inside |
 | --- | --- |
 | **Onboarding** | 3·2·1 countdown intro (skip / replay), email + password auth, **Continue with Google** (real Google Identity Services when `GOOGLE_CLIENT_ID` is set, demo Google sign-in otherwise), guest mode, light/dark themes. |
-| **Home workspace** | Assistant chat, voice capture + spoken replies, live 3D Core, scheme browser with search & category filters, saved chats, settings & account tabs. |
+| **Home workspace** | Five tabs: Assistant chat, Scheme browser with search & category filters, **Eligibility Wizard**, Saved chats, and Settings & account — all URL-synced (`/home?tab=eligibility`) and reachable from the chat's empty state. |
+| **Eligibility Wizard** | A 4-step check (About you → Work & income → Documents & household → Results) powered by `POST /api/eligibility`. Transparent rules mark each of the 9 schemes as *Eligible*, *Likely eligible*, *Check details* or *Not a match* with a per-rule checklist, reasons and documents in English, Hindi or Telugu, plus a downloadable report. |
+| **Compare & checklist** | Tick 2–3 schemes to compare benefits, who can apply, documents, how to apply, official links and "why it matched" side by side. Export a text checklist or **print / save as PDF** with tick-boxes; the print fallback downloads a self-contained HTML file if pop-ups are blocked. |
+| **Smarter retrieval** | Hybrid **BM25** scoring (TF-IDF + length normalisation) over English, Hindi and Telugu fields, plus bilingual **concept groups** (e.g. "scholarship" ↔ "छात्रवृत्ति" ↔ "స్కాలర్‌షిప్"), bounded fuzzy matching for typos and a rerank pass — all local and deterministic. |
+| **Accessibility & voice** | Text size (Normal / Large / Extra large), **high-contrast** theme, keyboard-visible focus rings, reduced-motion support, per-message **Read aloud / Stop**, voice picker, speaking-speed slider and a test-voice button — preferences saved per device and applied on every page. |
 | **Interactive 2D fallbacks** | No WebGL? The landing 3D chakra becomes a **clickable category wheel** and the Core becomes a **clickable scheme-chip cloud** where matched schemes glow. Both remain keyboard-accessible buttons. |
 | **Lazy 3D bundle** | `HeroScene` and `CoreScene` are `React.lazy` + `Suspense` loaded with skeleton placeholders. Vite `manualChunks` splits `three-core`, `r3f`, `drei` and `react-vendor`, so the initial page load ships **no** three.js code or preloads. |
 | **Streaming answers** | `POST /api/chat/stream` sends Server-Sent Events: `delta` events update the bubble live with a caret, then a validated `done` payload replaces it with sources, suggestions, nodes and match explanations. |
@@ -77,7 +81,7 @@ The app is a **single Node web service**: Express serves both `/api/*` and the b
 
 | Target | What it does |
 | --- | --- |
-| **GitHub** | Source, issues and pull requests live at [gudupallyakshayareddy/sahayakai-3d](https://github.com/gudupallyakshayareddy/sahayakai-3d). Every push to `main` runs the [CI workflow](.github/workflows/ci.yml) — `npm ci`, type-check + production build, then a live API smoke test (config, Hindi schemes, guest auth, SSE chat, static frontend). |
+| **GitHub** | Source, issues and pull requests live at [gudupallyakshayareddy/sahayakai-3d](https://github.com/gudupallyakshayareddy/sahayakai-3d). Every push to `main` runs the [CI workflow](.github/workflows/ci.yml) — `npm ci`, type-check + production build, then a live API smoke test (config, Hindi schemes, eligibility wizard, guest auth, SSE chat, static frontend). |
 | **Render (one-click)** | The repo ships [`render.yaml`](render.yaml), a Render Blueprint that creates a free Node 24 web service with `npm ci && npm run build`, `npm start`, health check `/api/config`, generated `JWT_SECRET`, `TRUST_PROXY=1` and `DEMO_MODE=true`. Click **Deploy to Render** above, or use *New + → Blueprint* in the Render dashboard and pick this repo. |
 | **Other hosts (Railway, Fly.io, VPS)** | Build `npm ci && npm run build`, start `npm start` (`PORT` is respected), Node **24+** required (`node:sqlite`). Set `JWT_SECRET` and `TRUST_PROXY=1` when behind a proxy. |
 
@@ -150,9 +154,16 @@ data: {"reply":"…","sources":[…],"suggestions":[…],"newNodes":[…],"match
 - In-flight streams are aborted when starting a new chat, opening a saved chat, deleting the current chat, logging out, or unmounting. Placeholder bubbles are never auto-saved.
 - Rate limiting on the chat routes returns `429` with `{ "error": "…" }`; the client surfaces the message in a toast.
 
-### "Why this matched"
+### "Why this matched" & smarter retrieval
 
-Retrieval (`server/retrieval.js`) scores a multilingual field index (name, category, tagline, summary, benefits, eligibility, documents, steps, tags — each in English, Hindi and Telugu) with stop-word filtering and field weighting. Matched responses include:
+Retrieval (`server/retrieval.js`) is a **local hybrid ranker** with no external service or model download:
+
+- **BM25** over a multilingual field index (name, category, tagline, summary, benefits, eligibility, documents, steps, tags — each in English, Hindi and Telugu), tokenised with stop-word filtering and field weighting.
+- **Concept groups** map related words across languages and synonyms (for example scholarship / छात्रवृत्ति / స్కాలర్‌షిప్, farmer / किसान / రైతు, health / इलाज / ఆరోగ్యం) so a query in one language can surface matching content in another.
+- **Bounded fuzzy matching** (Levenshtein distance limited by term length) tolerates small typos such as *scholorship* or *penshun*.
+- A **rerank pass** combines keyword coverage, field boosts and concept matches; the returned `score` is the final ranking score.
+
+Matched responses include:
 
 ```json
 {
@@ -167,6 +178,48 @@ Retrieval (`server/retrieval.js`) scores a multilingual field index (name, categ
 ```
 
 The chat bubble shows these keywords per scheme under **Why this matched**, the right-hand *In focus* card lists the top keywords, and the array is persisted with saved chats.
+
+### Eligibility Wizard (`POST /api/eligibility`)
+
+`server/eligibility.js` holds transparent, hand-written rule sets for all 9 schemes. The public endpoint accepts a small profile and returns localised results — no account or external service needed, so it works on the free Render deployment.
+
+```bash
+curl -X POST https://sahayakai-3d.onrender.com/api/eligibility \
+  -H 'Content-Type: application/json' \
+  -d '{"age":32,"gender":"female","occupation":"farmer","annualIncome":120000,"area":"rural","hasAadhaar":true,"hasBankAccount":true,"girlChildUnder10":true,"language":"hi"}'
+```
+
+```json
+{
+  "counts": { "eligible": 1, "likely": 4, "notEligible": 4 },
+  "results": [
+    {
+      "schemeId": "pm-kisan",
+      "status": "likely",
+      "checks": [{ "ok": null, "text": "…" }],
+      "topReason": "…",
+      "documents": ["…"]
+    }
+  ]
+}
+```
+
+- Request fields: `age` (0–120), `occupation` (`farmer`, `student`, `worker`, `artisan`, `business`, `salaried`, `homemaker`, `retired`, `unemployed`), `gender` (`male` | `female` | `other`), `area` (`rural` | `urban`), `annualIncome`, `hasAadhaar`, `hasBankAccount`, `epfoEsicMember`, `isTaxPayer`, `hasPuccaHouse`, `girlChildUnder10`, `language` (`en` | `hi` | `te`). Invalid payloads return `400` with a readable message.
+- Each result carries `status` (`eligible` | `likely` | `not_eligible`), rule-by-rule `checks` (`ok: true | false | null`, where `null` means "needs checking"), required `documents`, `topReason`, the official `url` and scheme metadata. Scheme names stay in English as in the scheme pack; rule checks, reasons and documents are localised.
+- The UI (`client/src/components/EligibilityWizard.tsx`) validates each step, remembers answers when you click *Change answers*, lets you filter by status, expand any scheme to see its rule check, jump to the Assistant with a pre-filled question, and download a plain-text report.
+
+### Compare & printable checklist
+
+- On the **Schemes** tab, each card has a compare toggle; up to **3** schemes can be queued. A sticky tray shows the current picks and opens `CompareModal`.
+- The modal renders a side-by-side table of benefits, who can apply, documents, how to apply, official link and "why it matched", with remove buttons per column.
+- **Download checklist** exports a `.txt` document checklist with tick-boxes; **Print / Save as PDF** opens a print-ready window (the same layout works on mobile via the browser's print-to-PDF). If the pop-up is blocked, a self-contained `.html` file is downloaded instead. Logic lives in `client/src/lib/checklist.ts`.
+
+### Accessibility & voice
+
+- **Accessibility & voice** menu in the Landing, Auth and Workspace headers (`AccessibilityMenu.tsx`): text size Normal / Large (1.12×) / Extra large (1.25×), a high-contrast palette for both dark and light themes, and a reset. The choice is stored in `localStorage` and applied before paint on every page (`client/src/lib/a11y.ts`).
+- **Voice replies:** per-message **Read aloud / Stop** buttons; answers are split into sentence-sized chunks so long replies start speaking immediately, and speech stops when you send a new message, start a new chat, open a saved chat, log out or unmount.
+- The same menu offers **voice selection** (installed browser voices), a **speaking-speed slider** (0.7×–1.3×), a **Test voice** button and an auto read-aloud toggle; preferences persist in `localStorage`.
+- Keyboard users get visible `:focus-visible` rings on all controls, and `prefers-reduced-motion` disables transitions/animations.
 
 ### Code-splitting
 
@@ -195,6 +248,7 @@ The chat bubble shows these keywords per scheme under **Why this matched**, the 
 | --- | --- | --- | --- |
 | `GET` | `/api/config` | – | Feature flags (Google enabled, demo mode, model/Whisper config) |
 | `GET` | `/api/schemes?lang=en\|hi\|te` | – | Localized scheme pack (tags hidden) |
+| `POST` | `/api/eligibility` | – | Eligibility Wizard: profile → per-scheme status, rule checks, documents (localized) |
 | `POST` | `/api/auth/register` · `/login` | – | Email/password auth → JWT |
 | `POST` | `/api/auth/google` · `/google/demo` · `/guest` | – | Google credential sign-in, demo Google, guest |
 | `GET` | `/api/auth/me` | Bearer | Current user |
@@ -213,14 +267,16 @@ sahayakai-3d/
 │  ├─ index.html
 │  └─ src/
 │     ├─ pages/          Landing, Auth, Home
-│     ├─ components/     HeroScene, CoreScene, SceneFallbacks, SceneBoundary, CountdownOverlay, SchemeModal
+│     ├─ components/     HeroScene, CoreScene, SceneFallbacks, SceneBoundary, CountdownOverlay, SchemeModal,
+│     │                  EligibilityWizard, CompareModal, AccessibilityMenu
 │     ├─ context/        Auth, Toast
-│     ├─ lib/            api, i18n (EN/HI/TE), voice, constants, theme
+│     ├─ lib/            api, i18n (EN/HI/TE), i18n-advanced (new UI strings), voice, a11y, checklist, constants, theme
 │     └─ styles*.css     tokens + landing + app styles
 ├─ server/
 │  ├─ index.js           Express app, Helmet, rate limits, SSE, routes
 │  ├─ assistant.js       Guarded RAG + Ollama streaming + curated fallback
-│  ├─ retrieval.js       Multilingual field-weighted retrieval + match explanations
+│  ├─ retrieval.js       Hybrid BM25 + bilingual concept groups + fuzzy matching + rerank
+│  ├─ eligibility.js     Transparent rule engine for the Eligibility Wizard (EN/HI/TE)
 │  ├─ schemes.js         Scheme pack + localization merge
 │  ├─ schemes-i18n.js    Hindi & Telugu scheme content
 │  ├─ auth.js / db.js    JWT, bcrypt, node:sqlite storage
@@ -237,5 +293,8 @@ Data is stored in `server/data/` (SQLite) and uploaded voice clips in `server/up
 ## Limitations & next steps
 
 - The scheme pack is a curated **starter pack of 9 schemes** — always verify current rules on the official portals linked in each answer.
+- The Eligibility Wizard is a **guidance check, not an official decision**: its rules are simplified summaries of the scheme criteria, and the final decision is always made by the official portal.
+- Retrieval is lexical/hybrid (BM25 + concepts + fuzzy), not a neural embedding search — it is fast, deterministic and works offline, but a maintained scheme database + vector store would scale better for hundreds of schemes.
 - Demo replies (when Ollama is offline) are template-based and marked as such.
+- Spoken replies depend on the browser's installed voices; where no voice is available the app still shows the reply and falls back to the demo transcript for voice input.
 - In production set `JWT_SECRET`, `DEMO_MODE=false`, HTTPS + CSP at the proxy, and swap the starter pack for a maintained scheme database and vector store.

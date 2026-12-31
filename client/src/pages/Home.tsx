@@ -16,6 +16,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Crosshair,
   ExternalLink,
   Globe,
@@ -29,6 +30,7 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
+  Scale,
   Search,
   Send,
   Settings,
@@ -59,6 +61,7 @@ import {
 } from '../lib/api';
 import { CATEGORIES, LANGS, categoryColor } from '../lib/constants';
 import { makeT, storeLang, type TFunction, type TKey } from '../lib/i18n';
+import { makeAdvT, type AdvKey, type AdvT } from '../lib/i18n-advanced';
 import { useTheme } from '../lib/theme';
 import {
   beginRecording,
@@ -71,13 +74,16 @@ import {
 } from '../lib/voice';
 import type { CoreState, SceneNode } from '../components/CoreScene';
 import SchemeModal from '../components/SchemeModal';
+import CompareModal from '../components/CompareModal';
+import EligibilityWizard from '../components/EligibilityWizard';
+import AccessibilityMenu from '../components/AccessibilityMenu';
 import SceneBoundary from '../components/SceneBoundary';
 import { CoreChipFallback, SceneSkeleton } from '../components/SceneFallbacks';
 
 // Lazy-load the three.js Core so the workspace shell renders immediately.
 const CoreScene = lazy(() => import('../components/CoreScene'));
 
-type Tab = 'assistant' | 'schemes' | 'saved' | 'settings';
+type Tab = 'assistant' | 'schemes' | 'eligibility' | 'saved' | 'settings';
 type VoiceState = CoreState;
 
 interface SavedSession {
@@ -89,12 +95,19 @@ interface SavedSession {
   updatedAt: string;
 }
 
-const TABS: { id: Tab; labelKey: TKey }[] = [
+const TABS: { id: Tab; labelKey?: TKey; advKey?: AdvKey }[] = [
   { id: 'assistant', labelKey: 'home.tabAssistant' },
   { id: 'schemes', labelKey: 'home.tabSchemes' },
+  { id: 'eligibility', advKey: 'tab.eligibility' },
   { id: 'saved', labelKey: 'home.tabSaved' },
   { id: 'settings', labelKey: 'home.tabSettings' },
 ];
+
+const COMPARE_LIMIT = 3;
+
+function parseTab(value: string | null): Tab {
+  return value === 'schemes' || value === 'eligibility' || value === 'saved' || value === 'settings' ? value : 'assistant';
+}
 
 const QUICK_KEYS: TKey[] = ['home.q1', 'home.q2', 'home.q3'];
 
@@ -232,11 +245,14 @@ interface MsgProps {
   m: ChatMessage;
   isLastAssistant: boolean;
   onSuggestion: (text: string) => void;
+  onSpeak: (m: ChatMessage) => void;
+  speakingId: string | null;
   t: TFunction;
+  ta: AdvT;
   disabled: boolean;
 }
 
-function MessageRow({ m, isLastAssistant, onSuggestion, t, disabled }: MsgProps) {
+function MessageRow({ m, isLastAssistant, onSuggestion, onSpeak, speakingId, t, ta, disabled }: MsgProps) {
   if (m.role === 'user') {
     return (
       <div className="msg msg-user">
@@ -312,6 +328,23 @@ function MessageRow({ m, isLastAssistant, onSuggestion, t, disabled }: MsgProps)
           )}
         </div>
 
+        {!m.streaming && m.content.trim().length > 0 && (
+          <div className="msg-tools">
+            <button
+              type="button"
+              className={`msg-speak${speakingId === m.id ? ' is-speaking' : ''}`}
+              onClick={() => onSpeak(m)}
+              aria-pressed={speakingId === m.id}
+              aria-label={speakingId === m.id ? ta('msg.stop') : ta('msg.read')}
+              title={speakingId === m.id ? ta('msg.stop') : ta('msg.read')}
+              disabled={disabled}
+            >
+              {speakingId === m.id ? <Square size={12} fill="currentColor" /> : <Volume2 size={14} />}
+              <span>{speakingId === m.id ? ta('msg.stop') : ta('msg.read')}</span>
+            </button>
+          </div>
+        )}
+
         {!m.streaming && !m.blocked && m.matches && m.matches.length > 0 && <WhyMatched matches={m.matches} t={t} />}
 
         {showSuggestions && (
@@ -362,16 +395,19 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
     return 'en';
   });
   const t = useMemo(() => makeT(lang), [lang]);
+  const ta = useMemo(() => makeAdvT(lang), [lang]);
 
-  const [tab, setTab] = useState<Tab>(() => {
-    const p = params.get('tab');
-    return p === 'schemes' || p === 'saved' || p === 'settings' ? p : 'assistant';
-  });
+  const [tab, setTab] = useState<Tab>(() => parseTab(params.get('tab')));
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const [schemes, setSchemes] = useState<Scheme[]>([]);
   const [schemeModal, setSchemeModal] = useState<Scheme | null>(null);
+
+  /* ------------------------ compare + read-aloud state ------------------------ */
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
 
   /* ------------------------------ chat state ------------------------------ */
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -398,6 +434,14 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bootRef = useRef(false);
   const streamAbortRef = useRef<AbortController | null>(null);
+
+  /** Stops any speech (auto or manual) and resets the speaking UI state. */
+  const haltSpeech = useCallback(() => {
+    ttsSeqRef.current += 1;
+    stopSpeaking();
+    setSpeakingId(null);
+    setVoice((v) => (v === 'speaking' ? 'idle' : v));
+  }, []);
 
   /* ----------------------------- schemes tab ----------------------------- */
   const [search, setSearch] = useState('');
@@ -438,6 +482,38 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
       recTimerRef.current = null;
     }
   }, []);
+
+  /** Manual "Read aloud" / "Stop reading" toggle for any assistant answer. */
+  const speakMessage = useCallback(
+    async (m: ChatMessage) => {
+      if (!m.content.trim()) return;
+      if (speakingId === m.id) {
+        haltSpeech();
+        return;
+      }
+      if (!speechSupported()) {
+        toast(ta('a11y.speechUnsupported'), 'info');
+        return;
+      }
+      if (voice === 'listening') return;
+      if (recorderRef.current) {
+        recorderRef.current.cancel();
+        recorderRef.current = null;
+      }
+      clearRecTimer();
+      ttsSeqRef.current += 1;
+      stopSpeaking();
+      const seq = ttsSeqRef.current;
+      setSpeakingId(m.id);
+      setVoice('speaking');
+      await speak(m.content, lang, true);
+      if (ttsSeqRef.current === seq) {
+        setSpeakingId((cur) => (cur === m.id ? null : cur));
+        setVoice((v) => (v === 'speaking' ? 'idle' : v));
+      }
+    },
+    [speakingId, haltSpeech, ta, toast, voice, clearRecTimer, lang]
+  );
 
   /* ------------------------------ autosave ------------------------------ */
   const flushSave = useCallback(async () => {
@@ -494,8 +570,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
       const text = raw.trim().slice(0, 2000);
       if (!text || busyRef.current) return;
       busyRef.current = true;
-      ttsSeqRef.current += 1;
-      stopSpeaking();
+      haltSpeech();
       streamAbortRef.current?.abort();
       const controller = new AbortController();
       streamAbortRef.current = controller;
@@ -555,9 +630,13 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
 
         const seq = ++ttsSeqRef.current;
         if (user.voiceReplies && speechSupported() && res.reply) {
+          setSpeakingId(botId);
           setVoice('speaking');
           await speak(res.reply, lang, true);
-          if (ttsSeqRef.current === seq && chatGenRef.current === gen) setVoice('idle');
+          if (ttsSeqRef.current === seq && chatGenRef.current === gen) {
+            setSpeakingId((cur) => (cur === botId ? null : cur));
+            setVoice('idle');
+          }
         } else if (chatGenRef.current === gen) {
           setVoice('idle');
         }
@@ -577,14 +656,13 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
         }
       }
     },
-    [lang, onRequireAuth, t, toast, user.voiceReplies]
+    [haltSpeech, lang, onRequireAuth, t, toast, user.voiceReplies]
   );
 
   /* --------------------------- transcription --------------------------- */
   const transcribeAndSend = useCallback(
     async (blob: Blob, isSample: boolean) => {
-      ttsSeqRef.current += 1;
-      stopSpeaking();
+      haltSpeech();
       setVoice('transcribing');
       try {
         const form = new FormData();
@@ -601,7 +679,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
         toast(t('home.errTranscribe'), 'error');
       }
     },
-    [sendMessage, t, toast, user.whisperLanguage]
+    [haltSpeech, sendMessage, t, toast, user.whisperLanguage]
   );
 
   const toggleMic = useCallback(async () => {
@@ -627,8 +705,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
       toast(t('home.errMicUnsupported'), 'error');
       return;
     }
-    ttsSeqRef.current += 1;
-    stopSpeaking();
+    haltSpeech();
     try {
       const rec = await beginRecording();
       recorderRef.current = rec;
@@ -639,7 +716,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
       setVoice('idle');
       toast(t('home.errMic'), 'error');
     }
-  }, [clearRecTimer, t, toast, transcribeAndSend, voice]);
+  }, [clearRecTimer, haltSpeech, t, toast, transcribeAndSend, voice]);
 
   const trySampleVoice = useCallback(async () => {
     if (voice !== 'idle' || busyRef.current) return;
@@ -651,8 +728,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
     chatGenRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
-    ttsSeqRef.current += 1;
-    stopSpeaking();
+    haltSpeech();
     if (recorderRef.current) {
       recorderRef.current.cancel();
       recorderRef.current = null;
@@ -671,7 +747,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
     setVoice('idle');
     setTab('assistant');
     window.setTimeout(() => inputRef.current?.focus(), 80);
-  }, [clearRecTimer]);
+  }, [clearRecTimer, haltSpeech]);
 
   /* ---------------------------- load session ---------------------------- */
   const openSaved = useCallback(
@@ -681,8 +757,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
         chatGenRef.current += 1;
         streamAbortRef.current?.abort();
         streamAbortRef.current = null;
-        ttsSeqRef.current += 1;
-        stopSpeaking();
+        haltSpeech();
         const loaded = (s.messages || []).map((m, i) => ({ ...m, streaming: false, id: m.id || `${s.id}-${i}` }));
         messagesRef.current = loaded;
         nodesRef.current = s.nodes || [];
@@ -698,7 +773,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
         toast(err instanceof Error ? err.message : 'Could not open that saved chat.', 'error');
       }
     },
-    [toast]
+    [haltSpeech, toast]
   );
 
   /* ------------------- schemes: fetch in the active language ------------------- */
@@ -731,7 +806,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
   /* ------------------------- keep URL tab in sync ------------------------- */
   useEffect(() => {
     const current = params.get('tab');
-    const norm = current === 'schemes' || current === 'saved' || current === 'settings' ? current : 'assistant';
+    const norm = parseTab(current);
     if (norm !== tab) {
       const next = new URLSearchParams(params);
       next.set('tab', tab);
@@ -784,32 +859,26 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
       if (l === lang) return;
       setLang(l);
       storeLang(l);
-      ttsSeqRef.current += 1;
-      stopSpeaking();
-      setVoice((v) => (v === 'speaking' ? 'idle' : v));
+      haltSpeech();
       try {
         await updateUser({ preferredLanguage: l });
       } catch {
         /* preference sync is best-effort */
       }
     },
-    [lang, updateUser]
+    [haltSpeech, lang, updateUser]
   );
 
   const toggleVoiceReplies = useCallback(async () => {
     const next = !user.voiceReplies;
-    if (!next) {
-      ttsSeqRef.current += 1;
-      stopSpeaking();
-      setVoice((v) => (v === 'speaking' ? 'idle' : v));
-    }
+    if (!next) haltSpeech();
     try {
       await updateUser({ voiceReplies: next });
       toast(next ? t('home.voiceOn') : t('home.voiceOff'), 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not update that setting.', 'error');
     }
-  }, [t, toast, updateUser, user.voiceReplies]);
+  }, [haltSpeech, t, toast, updateUser, user.voiceReplies]);
 
   /* ------------------------------ settings ------------------------------ */
   const saveSettings = async (e: FormEvent) => {
@@ -831,11 +900,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
         setLang(formLang);
         storeLang(formLang);
       }
-      if (!formVoice) {
-        ttsSeqRef.current += 1;
-        stopSpeaking();
-        setVoice((v) => (v === 'speaking' ? 'idle' : v));
-      }
+      if (!formVoice) haltSpeech();
       toast(t('home.settingsSaved'), 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not save settings.', 'error');
@@ -849,8 +914,7 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
     chatGenRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
-    ttsSeqRef.current += 1;
-    stopSpeaking();
+    haltSpeech();
     if (recorderRef.current) {
       recorderRef.current.cancel();
       recorderRef.current = null;
@@ -972,6 +1036,26 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
     }, 60);
   };
 
+  const toggleCompare = (id: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= COMPARE_LIMIT) {
+        toast(ta('cmp.max'), 'info');
+        return prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const compareSchemes = useMemo(
+    () => compareIds.map((id) => schemes.find((s) => s.id === id)).filter((s): s is Scheme => Boolean(s)),
+    [compareIds, schemes]
+  );
+
+  useEffect(() => {
+    if (compareOpen && compareSchemes.length < 2) setCompareOpen(false);
+  }, [compareOpen, compareSchemes.length]);
+
   const openSchemeFromScene = (id: string) => {
     const s = schemes.find((x) => x.id === id);
     if (s) setSchemeModal(s);
@@ -996,22 +1080,28 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
           </button>
 
           <nav className="app-tabs" aria-label="Workspace">
-            {TABS.map((tb, i) => (
-              <button
-                key={tb.id}
-                type="button"
-                className={`app-tab${tab === tb.id ? ' is-active' : ''}`}
-                onClick={() => setTab(tb.id)}
-                aria-current={tab === tb.id ? 'page' : undefined}
-              >
-                {tb.id === 'assistant' && <Sparkles size={15} />}
-                {tb.id === 'schemes' && <Search size={15} />}
-                {tb.id === 'saved' && <MessageSquare size={15} />}
-                {tb.id === 'settings' && <Settings size={15} />}
-                <span>{t(tb.labelKey)}</span>
-                {tb.id === 'saved' && i === 2 && saved.length > 0 && <em className="tab-badge">{saved.length}</em>}
-              </button>
-            ))}
+            {TABS.map((tb) => {
+              const label = tb.labelKey ? t(tb.labelKey) : tb.advKey ? ta(tb.advKey) : tb.id;
+              return (
+                <button
+                  key={tb.id}
+                  type="button"
+                  className={`app-tab${tab === tb.id ? ' is-active' : ''}`}
+                  onClick={() => setTab(tb.id)}
+                  aria-current={tab === tb.id ? 'page' : undefined}
+                  aria-label={label}
+                  title={label}
+                >
+                  {tb.id === 'assistant' && <Sparkles size={15} />}
+                  {tb.id === 'schemes' && <Search size={15} />}
+                  {tb.id === 'eligibility' && <ClipboardCheck size={15} />}
+                  {tb.id === 'saved' && <MessageSquare size={15} />}
+                  {tb.id === 'settings' && <Settings size={15} />}
+                  <span>{label}</span>
+                  {tb.id === 'saved' && saved.length > 0 && <em className="tab-badge">{saved.length}</em>}
+                </button>
+              );
+            })}
           </nav>
 
           <div className="app-actions">
@@ -1036,6 +1126,12 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
             >
               {user.voiceReplies ? <Volume2 size={18} /> : <VolumeX size={18} />}
             </button>
+
+            <AccessibilityMenu
+              lang={lang}
+              ta={ta}
+              voice={{ repliesOn: user.voiceReplies, onToggleReplies: () => void toggleVoiceReplies() }}
+            />
 
             <div className="user-menu" ref={menuRef}>
               <button
@@ -1125,6 +1221,16 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
                         </button>
                       ))}
                     </div>
+                    <button type="button" className="chat-el-cta" onClick={() => setTab('eligibility')}>
+                      <span className="chat-el-cta-icon" aria-hidden="true">
+                        <ClipboardCheck size={17} />
+                      </span>
+                      <span className="chat-el-cta-text">
+                        <strong>{ta('el.cta')}</strong>
+                        <small>{ta('el.sub')}</small>
+                      </span>
+                      <ChevronRight size={17} />
+                    </button>
                   </div>
                 ) : (
                   <>
@@ -1134,7 +1240,10 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
                         m={m}
                         isLastAssistant={m.role === 'assistant' && i === messages.length - 1}
                         onSuggestion={(s) => void sendMessage(s)}
+                        onSpeak={(m) => void speakMessage(m)}
+                        speakingId={speakingId}
                         t={t}
+                        ta={ta}
                         disabled={voice === 'thinking' || voice === 'transcribing'}
                       />
                     ))}
@@ -1361,6 +1470,10 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
               </div>
             </div>
 
+            <p className="cmp-hint">
+              <Scale size={14} /> {ta('cmp.hint')}
+            </p>
+
             {filteredSchemes.length === 0 ? (
               <div className="empty-panel">
                 <p>{t('home.noSchemes')}</p>
@@ -1377,13 +1490,26 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
               </div>
             ) : (
               <div className="scheme-grid">
-                {filteredSchemes.map((s) => (
-                  <article className="card scheme-card" key={s.id} style={{ ['--cat' as string]: s.color || categoryColor(s.category) }}>
+                {filteredSchemes.map((s) => {
+                  const inCompare = compareIds.includes(s.id);
+                  return (
+                  <article className={`card scheme-card${inCompare ? ' is-compared' : ''}`} key={s.id} style={{ ['--cat' as string]: s.color || categoryColor(s.category) }}>
                     <div className="scheme-bar" />
                     <span className="chip chip-cat">
                       <span className="chip-dot" style={{ background: s.color || categoryColor(s.category) }} />
                       {t(categoryKey(s.category))}
                     </span>
+                    <button
+                      type="button"
+                      className={`cmp-toggle${inCompare ? ' is-on' : ''}`}
+                      onClick={() => toggleCompare(s.id)}
+                      aria-pressed={inCompare}
+                      aria-label={`${inCompare ? ta('cmp.remove') : ta('cmp.add')}: ${s.shortName}`}
+                      title={inCompare ? ta('cmp.remove') : ta('cmp.add')}
+                    >
+                      {inCompare ? <Check size={14} /> : <Scale size={14} />}
+                      <span>{inCompare ? ta('cmp.selected') : ta('cmp.compare')}</span>
+                    </button>
                     <h3>{s.name}</h3>
                     <p className="scheme-tag">{s.tagline}</p>
                     <div className="scheme-foot">
@@ -1411,10 +1537,62 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
                       </a>
                     </div>
                   </article>
-                ))}
+                  );
+                })}
+              </div>
+            )}
+
+            {compareIds.length > 0 && (
+              <div className="cmp-tray" role="region" aria-label={ta('cmp.title')}>
+                <div className="cmp-tray-chips">
+                  <span className="cmp-tray-label">
+                    <Scale size={15} /> {ta('cmp.compare')} <em>{compareIds.length}/{COMPARE_LIMIT}</em>
+                  </span>
+                  {compareSchemes.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="cmp-tray-chip"
+                      onClick={() => toggleCompare(s.id)}
+                      title={ta('cmp.remove')}
+                      aria-label={`${ta('cmp.remove')}: ${s.shortName}`}
+                    >
+                      <span className="cmp-tray-dot" style={{ background: s.color || categoryColor(s.category) }} aria-hidden="true" />
+                      {s.shortName}
+                      <X size={13} />
+                    </button>
+                  ))}
+                </div>
+                <div className="cmp-tray-actions">
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCompareIds([])}>
+                    {ta('cmp.clear')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setCompareOpen(true)}
+                    disabled={compareIds.length < 2}
+                    title={compareIds.length < 2 ? ta('cmp.needTwo') : ta('cmp.open')}
+                  >
+                    <Scale size={15} /> {ta('cmp.open')}
+                  </button>
+                </div>
               </div>
             )}
           </section>
+        )}
+
+        {/* ============================ ELIGIBILITY TAB ============================ */}
+        {tab === 'eligibility' && (
+          <EligibilityWizard
+            lang={lang}
+            ta={ta}
+            onAsk={(id) => {
+              const s = schemes.find((x) => x.id === id);
+              if (s) askAbout(s);
+              else setTab('assistant');
+            }}
+          />
         )}
 
         {/* ============================ SAVED TAB ============================ */}
@@ -1594,6 +1772,21 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
       </main>
 
       <SchemeModal scheme={modalScheme} onClose={() => setSchemeModal(null)} t={t} onAsk={askAbout} />
+
+      {compareOpen && compareSchemes.length >= 2 && (
+        <CompareModal
+          schemes={compareSchemes}
+          lang={lang}
+          t={t}
+          ta={ta}
+          onClose={() => setCompareOpen(false)}
+          onRemove={(id) => setCompareIds((prev) => prev.filter((x) => x !== id))}
+          onAsk={(s) => {
+            setCompareOpen(false);
+            askAbout(s);
+          }}
+        />
+      )}
     </div>
   );
 }
