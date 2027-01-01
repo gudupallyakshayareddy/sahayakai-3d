@@ -153,6 +153,42 @@ export interface SavedSessionSummary {
   updatedAt: string;
 }
 
+export type ApplicationStatus = 'interested' | 'documents_ready' | 'applied' | 'under_review' | 'approved' | 'rejected';
+
+export const APPLICATION_STATUSES: ApplicationStatus[] = [
+  'interested',
+  'documents_ready',
+  'applied',
+  'under_review',
+  'approved',
+  'rejected',
+];
+
+/** A personal tracker entry. It is only a private checklist — not a government submission. */
+export interface TrackedApplication {
+  id: string;
+  schemeId: string;
+  status: ApplicationStatus;
+  docsDone: number[];
+  applicationNumber: string;
+  notes: string;
+  appliedOn: string;
+  reminderOn: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApplicationPatch {
+  status?: ApplicationStatus;
+  docsDone?: number[];
+  applicationNumber?: string;
+  notes?: string;
+  appliedOn?: string;
+  reminderOn?: string;
+}
+
+export type FeedbackRating = 1 | -1;
+
 const TOKEN_KEY = 'sahayak_token';
 
 export function getToken(): string | null {
@@ -300,4 +336,52 @@ export async function streamChat(
   if (state.error) throw new ApiError(state.error, 502);
   if (!state.done) throw new ApiError('The stream ended before the answer was complete.', 502);
   return state.done;
+}
+
+/* ------------------- saved eligibility profile (opt-in) ------------------- */
+
+export async function getEligibilityProfile(): Promise<{ profile: EligibilityInput | null; updatedAt: string | null }> {
+  return api('/eligibility/profile');
+}
+
+export async function saveEligibilityProfile(profile: EligibilityInput): Promise<{ profile: EligibilityInput; updatedAt: string }> {
+  return api('/eligibility/profile', { method: 'PUT', body: JSON.stringify(profile) });
+}
+
+export async function deleteEligibilityProfile(): Promise<{ ok: boolean }> {
+  return api('/eligibility/profile', { method: 'DELETE' });
+}
+
+/* ---------------------------- application tracker ---------------------------- */
+
+export async function listApplications(): Promise<TrackedApplication[]> {
+  const r = await api<{ applications: TrackedApplication[] }>('/applications');
+  return r.applications || [];
+}
+
+export async function createApplication(schemeId: string): Promise<{ application: TrackedApplication; existed: boolean }> {
+  return api('/applications', { method: 'POST', body: JSON.stringify({ schemeId }) });
+}
+
+export async function updateApplication(id: string, patch: ApplicationPatch): Promise<{ application: TrackedApplication }> {
+  return api(`/applications/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export async function deleteApplication(id: string): Promise<{ ok: boolean }> {
+  return api(`/applications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/* ------------------------------- answer feedback ------------------------------- */
+
+export async function listFeedback(): Promise<{ feedback: { messageId: string; rating: FeedbackRating }[] }> {
+  return api('/feedback');
+}
+
+export async function sendFeedback(body: {
+  messageId: string;
+  rating: 1 | -1 | 0;
+  query?: string;
+  reply?: string;
+}): Promise<{ ok: boolean; rating: number }> {
+  return api('/feedback', { method: 'POST', body: JSON.stringify(body) });
 }

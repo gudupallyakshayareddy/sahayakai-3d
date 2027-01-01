@@ -13,9 +13,14 @@ import {
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
+  Bookmark,
+  BookmarkCheck,
+  Briefcase,
   Check,
   ChevronDown,
   ChevronRight,
+  CircleCheck,
+  CircleHelp,
   ClipboardCheck,
   Crosshair,
   ExternalLink,
@@ -37,6 +42,8 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Volume2,
   VolumeX,
@@ -49,14 +56,30 @@ import {
   ApiError,
   api,
   apiForm,
+  checkEligibility,
+  createApplication,
+  deleteApplication,
+  deleteEligibilityProfile,
   fetchSchemes,
+  getEligibilityProfile,
+  listApplications,
+  listFeedback,
+  saveEligibilityProfile,
+  sendFeedback,
   streamChat,
+  updateApplication,
+  type ApplicationPatch,
   type ChatMessage,
+  type EligibilityInput,
+  type EligibilityResponse,
+  type EligibilityStatus,
+  type FeedbackRating,
   type GraphNode,
   type Language,
   type MatchExplanation,
   type SavedSessionSummary,
   type Scheme,
+  type TrackedApplication,
   type User,
 } from '../lib/api';
 import { CATEGORIES, LANGS, categoryColor } from '../lib/constants';
@@ -76,6 +99,7 @@ import type { CoreState, SceneNode } from '../components/CoreScene';
 import SchemeModal from '../components/SchemeModal';
 import CompareModal from '../components/CompareModal';
 import EligibilityWizard from '../components/EligibilityWizard';
+import ApplicationsTracker from '../components/ApplicationsTracker';
 import AccessibilityMenu from '../components/AccessibilityMenu';
 import SceneBoundary from '../components/SceneBoundary';
 import { CoreChipFallback, SceneSkeleton } from '../components/SceneFallbacks';
@@ -83,7 +107,7 @@ import { CoreChipFallback, SceneSkeleton } from '../components/SceneFallbacks';
 // Lazy-load the three.js Core so the workspace shell renders immediately.
 const CoreScene = lazy(() => import('../components/CoreScene'));
 
-type Tab = 'assistant' | 'schemes' | 'eligibility' | 'saved' | 'settings';
+type Tab = 'assistant' | 'schemes' | 'eligibility' | 'applications' | 'saved' | 'settings';
 type VoiceState = CoreState;
 
 interface SavedSession {
@@ -99,14 +123,18 @@ const TABS: { id: Tab; labelKey?: TKey; advKey?: AdvKey }[] = [
   { id: 'assistant', labelKey: 'home.tabAssistant' },
   { id: 'schemes', labelKey: 'home.tabSchemes' },
   { id: 'eligibility', advKey: 'tab.eligibility' },
+  { id: 'applications', advKey: 'tab.applications' },
   { id: 'saved', labelKey: 'home.tabSaved' },
   { id: 'settings', labelKey: 'home.tabSettings' },
 ];
 
 const COMPARE_LIMIT = 3;
+const REC_LIMIT = 4;
 
 function parseTab(value: string | null): Tab {
-  return value === 'schemes' || value === 'eligibility' || value === 'saved' || value === 'settings' ? value : 'assistant';
+  return value === 'schemes' || value === 'eligibility' || value === 'applications' || value === 'saved' || value === 'settings'
+    ? value
+    : 'assistant';
 }
 
 const QUICK_KEYS: TKey[] = ['home.q1', 'home.q2', 'home.q3'];
@@ -250,9 +278,11 @@ interface MsgProps {
   t: TFunction;
   ta: AdvT;
   disabled: boolean;
+  rating?: FeedbackRating;
+  onRate?: (m: ChatMessage, rating: FeedbackRating) => void;
 }
 
-function MessageRow({ m, isLastAssistant, onSuggestion, onSpeak, speakingId, t, ta, disabled }: MsgProps) {
+function MessageRow({ m, isLastAssistant, onSuggestion, onSpeak, speakingId, t, ta, disabled, rating, onRate }: MsgProps) {
   if (m.role === 'user') {
     return (
       <div className="msg msg-user">
@@ -342,6 +372,32 @@ function MessageRow({ m, isLastAssistant, onSuggestion, onSpeak, speakingId, t, 
               {speakingId === m.id ? <Square size={12} fill="currentColor" /> : <Volume2 size={14} />}
               <span>{speakingId === m.id ? ta('msg.stop') : ta('msg.read')}</span>
             </button>
+            {!m.blocked && onRate && (
+              <span className="msg-feedback" role="group" aria-label={ta('fb.helpful')}>
+                <button
+                  type="button"
+                  className={`msg-rate msg-rate-up${rating === 1 ? ' is-on' : ''}`}
+                  onClick={() => onRate(m, 1)}
+                  aria-pressed={rating === 1}
+                  aria-label={ta('fb.helpful')}
+                  title={ta('fb.helpful')}
+                  disabled={disabled}
+                >
+                  <ThumbsUp size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`msg-rate msg-rate-down${rating === -1 ? ' is-on' : ''}`}
+                  onClick={() => onRate(m, -1)}
+                  aria-pressed={rating === -1}
+                  aria-label={ta('fb.notHelpful')}
+                  title={ta('fb.notHelpful')}
+                  disabled={disabled}
+                >
+                  <ThumbsDown size={14} />
+                </button>
+              </span>
+            )}
           </div>
         )}
 
@@ -408,6 +464,16 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+
+  /* ----------------- tracker, saved profile & answer feedback state ----------------- */
+  const [applications, setApplications] = useState<TrackedApplication[]>([]);
+  const [appsLoading, setAppsLoading] = useState(true);
+  const [savedProfile, setSavedProfile] = useState<EligibilityInput | null>(null);
+  const [savedProfileLoaded, setSavedProfileLoaded] = useState(false);
+  const [profileEligibility, setProfileEligibility] = useState<EligibilityResponse | null>(null);
+  const [feedback, setFeedback] = useState<Record<string, FeedbackRating>>({});
+  const taLatestRef = useRef(ta);
+  taLatestRef.current = ta;
 
   /* ------------------------------ chat state ------------------------------ */
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -789,6 +855,77 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
     };
   }, [lang]);
 
+  /* ------------- tracker, saved profile & feedback: load + personalise ------------- */
+  useEffect(() => {
+    let cancelled = false;
+    listApplications()
+      .then((list) => {
+        if (!cancelled) setApplications(list);
+      })
+      .catch(() => {
+        if (!cancelled) toast(taLatestRef.current('app.loadErr'), 'error');
+      })
+      .finally(() => {
+        if (!cancelled) setAppsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    getEligibilityProfile()
+      .then((r) => {
+        if (!cancelled) setSavedProfile(r.profile);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSavedProfileLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    listFeedback()
+      .then((r) => {
+        if (cancelled) return;
+        const map: Record<string, FeedbackRating> = {};
+        (r.feedback || []).forEach((f) => {
+          if (f.rating === 1 || f.rating === -1) map[f.messageId] = f.rating;
+        });
+        setFeedback(map);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Re-run the public eligibility check whenever the saved profile or language changes.
+  useEffect(() => {
+    if (!savedProfileLoaded) return;
+    if (!savedProfile) {
+      setProfileEligibility(null);
+      return;
+    }
+    let cancelled = false;
+    checkEligibility({ ...savedProfile, language: lang })
+      .then((res) => {
+        if (!cancelled) setProfileEligibility(res);
+      })
+      .catch(() => {
+        if (!cancelled) setProfileEligibility(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [savedProfile, savedProfileLoaded, lang]);
+
   /* --------------------------- boot: URL params --------------------------- */
   useEffect(() => {
     if (bootRef.current) return;
@@ -991,6 +1128,23 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
 
   const modalScheme = schemeModal ? schemes.find((s) => s.id === schemeModal.id) ?? schemeModal : null;
 
+  const eligibilityByScheme = useMemo(() => {
+    const map = new Map<string, { status: EligibilityStatus; reason: string }>();
+    profileEligibility?.results.forEach((r) => map.set(r.schemeId, { status: r.status, reason: r.topReason }));
+    return map;
+  }, [profileEligibility]);
+
+  const recommended = useMemo(() => {
+    if (!profileEligibility) return [];
+    const rank: Record<EligibilityStatus, number> = { eligible: 0, likely: 1, not_eligible: 2 };
+    return [...profileEligibility.results]
+      .filter((r) => r.status === 'eligible' || r.status === 'likely')
+      .sort((a, b) => rank[a.status] - rank[b.status])
+      .slice(0, REC_LIMIT);
+  }, [profileEligibility]);
+
+  const trackedIds = useMemo(() => applications.map((a) => a.schemeId), [applications]);
+
   const filteredSchemes = useMemo(() => {
     const q = search.trim().toLowerCase();
     return schemes.filter((s) => {
@@ -1061,6 +1215,106 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
     if (s) setSchemeModal(s);
   };
 
+  /* ------------------- tracker / saved profile / feedback actions ------------------- */
+  const addApplication = useCallback(
+    async (schemeId: string): Promise<boolean> => {
+      try {
+        const res = await createApplication(schemeId);
+        setApplications((prev) => {
+          const exists = prev.some((a) => a.id === res.application.id);
+          return exists ? prev.map((a) => (a.id === res.application.id ? res.application : a)) : [res.application, ...prev];
+        });
+        toast(res.existed ? ta('app.alreadyTracked') : ta('app.trackedToast'), res.existed ? 'info' : 'success');
+        return true;
+      } catch (err) {
+        toast(err instanceof Error && err.message ? err.message : ta('app.trackErr'), 'error');
+        return false;
+      }
+    },
+    [ta, toast]
+  );
+
+  const updateApplicationHandler = useCallback(async (id: string, patch: ApplicationPatch): Promise<void> => {
+    const res = await updateApplication(id, patch);
+    setApplications((prev) => prev.map((a) => (a.id === id ? res.application : a)));
+  }, []);
+
+  const removeApplicationHandler = useCallback(async (id: string): Promise<void> => {
+    await deleteApplication(id);
+    setApplications((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
+  const saveProfileHandler = useCallback(async (profile: EligibilityInput): Promise<boolean> => {
+    try {
+      const res = await saveEligibilityProfile(profile);
+      setSavedProfile(res.profile);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const removeProfileHandler = useCallback(async (): Promise<boolean> => {
+    try {
+      await deleteEligibilityProfile();
+      setSavedProfile(null);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const trackFromModal = (scheme: Scheme) => {
+    setSchemeModal(null);
+    void (async () => {
+      const ok = await addApplication(scheme.id);
+      if (ok) setTab('applications');
+    })();
+  };
+
+  const rateMessage = useCallback(
+    async (m: ChatMessage, rating: FeedbackRating) => {
+      if (m.role !== 'assistant' || !m.id) return;
+      const prevRating = feedback[m.id];
+      const next: 1 | -1 | 0 = prevRating === rating ? 0 : rating;
+      setFeedback((prev) => {
+        const copy = { ...prev };
+        if (next === 0) delete copy[m.id];
+        else copy[m.id] = next;
+        return copy;
+      });
+      let query = '';
+      const list = messagesRef.current;
+      const idx = list.findIndex((x) => x.id === m.id);
+      if (idx >= 0) {
+        for (let j = idx - 1; j >= 0; j -= 1) {
+          if (list[j].role === 'user') {
+            query = list[j].content;
+            break;
+          }
+        }
+      }
+      try {
+        await sendFeedback({
+          messageId: m.id,
+          rating: next,
+          query: query.slice(0, 500),
+          reply: m.content.slice(0, 2500),
+        });
+        toast(next === 0 ? ta('fb.removed') : ta('fb.thanks'), 'success');
+      } catch {
+        setFeedback((prev) => {
+          const copy = { ...prev };
+          if (prevRating) copy[m.id] = prevRating;
+          else delete copy[m.id];
+          return copy;
+        });
+        toast(ta('fb.err'), 'error');
+      }
+    },
+    [feedback, ta, toast]
+  );
+
   const saveLabel = saveState === 'saving' ? t('home.saving') : saveState === 'saved' ? t('home.saveSaved') : saveState === 'error' ? t('home.saveError') : '';
 
   /* --------------------------------- render --------------------------------- */
@@ -1095,9 +1349,11 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
                   {tb.id === 'assistant' && <Sparkles size={15} />}
                   {tb.id === 'schemes' && <Search size={15} />}
                   {tb.id === 'eligibility' && <ClipboardCheck size={15} />}
+                  {tb.id === 'applications' && <Briefcase size={15} />}
                   {tb.id === 'saved' && <MessageSquare size={15} />}
                   {tb.id === 'settings' && <Settings size={15} />}
                   <span>{label}</span>
+                  {tb.id === 'applications' && applications.length > 0 && <em className="tab-badge">{applications.length}</em>}
                   {tb.id === 'saved' && saved.length > 0 && <em className="tab-badge">{saved.length}</em>}
                 </button>
               );
@@ -1245,6 +1501,8 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
                         t={t}
                         ta={ta}
                         disabled={voice === 'thinking' || voice === 'transcribing'}
+                        rating={feedback[m.id]}
+                        onRate={(msg, rating) => void rateMessage(msg, rating)}
                       />
                     ))}
                     {(voice === 'transcribing' || (voice === 'thinking' && !messages.some((m) => m.streaming))) && (
@@ -1474,6 +1732,52 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
               <Scale size={14} /> {ta('cmp.hint')}
             </p>
 
+            {recommended.length > 0 && (
+              <section className="card rec-card" aria-labelledby="rec-title">
+                <div className="rec-head">
+                  <div>
+                    <span className="eyebrow">
+                      <Sparkles size={13} /> {ta('rec.title')}
+                    </span>
+                    <h3 id="rec-title">{ta('rec.title')}</h3>
+                    <p>{ta('rec.sub')}</p>
+                  </div>
+                  <button type="button" className="btn btn-ghost btn-sm rec-manage-btn" onClick={() => setTab('eligibility')}>
+                    {ta('rec.manage')} <ChevronRight size={15} />
+                  </button>
+                </div>
+                <div className="rec-grid">
+                  {recommended.map((r) => {
+                    const s = schemes.find((x) => x.id === r.schemeId);
+                    const recLabel = ta(r.status === 'eligible' ? 'rec.eligible' : 'rec.likely');
+                    return (
+                      <button
+                        key={r.schemeId}
+                        type="button"
+                        className={`rec-item is-${r.status}`}
+                        style={{ ['--cat' as string]: r.color || '#0f766e' }}
+                        onClick={() => {
+                          if (s) setSchemeModal(s);
+                        }}
+                        disabled={!s}
+                        aria-label={`${r.name} — ${recLabel}`}
+                      >
+                        <span className="rec-item-top">
+                          <span className="rec-pill">
+                            {r.status === 'eligible' ? <CircleCheck size={13} /> : <CircleHelp size={13} />}
+                            {recLabel}
+                          </span>
+                          <ChevronRight size={15} />
+                        </span>
+                        <strong>{r.name}</strong>
+                        <span className="rec-reason">{r.topReason}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {filteredSchemes.length === 0 ? (
               <div className="empty-panel">
                 <p>{t('home.noSchemes')}</p>
@@ -1492,6 +1796,8 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
               <div className="scheme-grid">
                 {filteredSchemes.map((s) => {
                   const inCompare = compareIds.includes(s.id);
+                  const elInfo = eligibilityByScheme.get(s.id);
+                  const isTracked = trackedIds.includes(s.id);
                   return (
                   <article className={`card scheme-card${inCompare ? ' is-compared' : ''}`} key={s.id} style={{ ['--cat' as string]: s.color || categoryColor(s.category) }}>
                     <div className="scheme-bar" />
@@ -1511,10 +1817,26 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
                       <span>{inCompare ? ta('cmp.selected') : ta('cmp.compare')}</span>
                     </button>
                     <h3>{s.name}</h3>
+                    {elInfo && (
+                      <span className={`scheme-elig-pill is-${elInfo.status}`}>
+                        {elInfo.status === 'eligible' ? <CircleCheck size={13} /> : elInfo.status === 'likely' ? <CircleHelp size={13} /> : <X size={13} />}
+                        {ta(elInfo.status === 'eligible' ? 'el.eligible' : elInfo.status === 'likely' ? 'el.likely' : 'el.notEligible')}
+                      </span>
+                    )}
                     <p className="scheme-tag">{s.tagline}</p>
                     <div className="scheme-foot">
                       <button type="button" className="btn btn-outline btn-sm" onClick={() => setSchemeModal(s)}>
                         {t('home.viewDetails')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn card-track-btn${isTracked ? ' is-on' : ''}`}
+                        onClick={() => void addApplication(s.id)}
+                        aria-pressed={isTracked}
+                        aria-label={`${isTracked ? ta('app.tracked') : ta('app.track')}: ${s.shortName}`}
+                        title={isTracked ? ta('app.tracked') : ta('app.track')}
+                      >
+                        {isTracked ? <BookmarkCheck size={17} /> : <Bookmark size={17} />}
                       </button>
                       <button
                         type="button"
@@ -1592,6 +1914,30 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
               if (s) askAbout(s);
               else setTab('assistant');
             }}
+            savedProfile={savedProfile}
+            savedProfileLoaded={savedProfileLoaded}
+            onSaveProfile={saveProfileHandler}
+            onRemoveProfile={removeProfileHandler}
+            trackedIds={trackedIds}
+            onTrack={(id) => addApplication(id)}
+          />
+        )}
+
+        {/* ============================ APPLICATIONS TAB ============================ */}
+        {tab === 'applications' && (
+          <ApplicationsTracker
+            lang={lang}
+            t={t}
+            ta={ta}
+            schemes={schemes}
+            applications={applications}
+            loading={appsLoading}
+            onAdd={addApplication}
+            onUpdate={updateApplicationHandler}
+            onRemove={removeApplicationHandler}
+            onOpenScheme={(s) => setSchemeModal(s)}
+            onAsk={(s) => askAbout(s)}
+            onGoSchemes={() => setTab('schemes')}
           />
         )}
 
@@ -1771,7 +2117,15 @@ function HomeInner({ user, onRequireAuth }: { user: User; onRequireAuth: () => v
         )}
       </main>
 
-      <SchemeModal scheme={modalScheme} onClose={() => setSchemeModal(null)} t={t} onAsk={askAbout} />
+      <SchemeModal
+        scheme={modalScheme}
+        onClose={() => setSchemeModal(null)}
+        t={t}
+        ta={ta}
+        onAsk={askAbout}
+        onTrack={trackFromModal}
+        tracked={modalScheme ? trackedIds.includes(modalScheme.id) : false}
+      />
 
       {compareOpen && compareSchemes.length >= 2 && (
         <CompareModal

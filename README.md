@@ -8,7 +8,7 @@
 
 A voice-first, multilingual (English · हिंदी · తెలుగు) government-scheme assistant with an interactive 3D "Sahayak Core" and a fully clickable 2D fallback when WebGL isn't available.
 
-Built as a GALE capstone starter pack: **9 schemes** across **6 categories** (Education, Health, Farmers, Workers, Women, Housing), with cited answers, saved chats, voice input/replies, local-AI hooks and demo-safe fallbacks — plus a transparent **Eligibility Wizard**, **side-by-side comparison with printable document checklists**, **hybrid BM25 retrieval**, and **accessibility + voice controls**.
+Built as a GALE capstone starter pack: **9 schemes** across **6 categories** (Education, Health, Farmers, Workers, Women, Housing), with cited answers, saved chats, voice input/replies, local-AI hooks and demo-safe fallbacks — plus a transparent **Eligibility Wizard**, **side-by-side comparison with printable document checklists**, **hybrid BM25 retrieval**, **accessibility + voice controls**, and a no-key **Application Tracker** with a saved eligibility profile, personalised recommendations, WhatsApp/QR sharing and answer feedback.
 
 ---
 
@@ -17,8 +17,11 @@ Built as a GALE capstone starter pack: **9 schemes** across **6 categories** (Ed
 | Area | What's inside |
 | --- | --- |
 | **Onboarding** | 3·2·1 countdown intro (skip / replay), email + password auth, **Continue with Google** (real Google Identity Services when `GOOGLE_CLIENT_ID` is set, demo Google sign-in otherwise), guest mode, light/dark themes. |
-| **Home workspace** | Five tabs: Assistant chat, Scheme browser with search & category filters, **Eligibility Wizard**, Saved chats, and Settings & account — all URL-synced (`/home?tab=eligibility`) and reachable from the chat's empty state. |
-| **Eligibility Wizard** | A 4-step check (About you → Work & income → Documents & household → Results) powered by `POST /api/eligibility`. Transparent rules mark each of the 9 schemes as *Eligible*, *Likely eligible*, *Check details* or *Not a match* with a per-rule checklist, reasons and documents in English, Hindi or Telugu, plus a downloadable report. |
+| **Home workspace** | Six tabs: Assistant chat, Scheme browser with search & category filters, **Eligibility Wizard**, **Application Tracker**, Saved chats, and Settings & account — all URL-synced (`/home?tab=applications`) and reachable from the chat's empty state. |
+| **Eligibility Wizard** | A 4-step check (About you → Work & income → Documents & household → Results) powered by `POST /api/eligibility`. Transparent rules mark each of the 9 schemes as *Eligible*, *Likely eligible*, *Check details* or *Not a match* with a per-rule checklist, reasons and documents in English, Hindi or Telugu, plus a downloadable report, a one-tap **Share on WhatsApp** summary and a **Track** button on matching schemes. |
+| **Saved profile & recommendations** | Optionally **Save my profile** (explicit opt-in; answers are never stored otherwise). The saved profile is used to personalise the Schemes tab: a *Recommended for you* card (eligible first, up to 4) and an eligibility pill on every scheme card. Changing answers offers **Update saved profile**; removing it clears recommendations. Re-checks run automatically when the language changes. |
+| **Application Tracker** | A private, honest checklist for your own applications (not a government submission): track a scheme from a card, its details modal, eligibility results or the tracker dropdown; move it through *Interested → Documents ready → Applied → Under review → Approved / Rejected* with a next-step prompt at each stage; tick required documents; store application/reference number, applied date, reminder date and notes; see due-soon / due-today / overdue reminders; filter by status; and **export a `.txt` summary** that states it is not an official government document. |
+| **Share, QR & feedback** | Scheme details include a **WhatsApp** share link, **Copy link** and an offline-generated **QR code** (SVG via `qrcode-generator`, no external image API) for the official portal. Assistant answers have 👍 / 👎 buttons (optimistic, persisted per account, click again to remove). |
 | **Compare & checklist** | Tick 2–3 schemes to compare benefits, who can apply, documents, how to apply, official links and "why it matched" side by side. Export a text checklist or **print / save as PDF** with tick-boxes; the print fallback downloads a self-contained HTML file if pop-ups are blocked. |
 | **Smarter retrieval** | Hybrid **BM25** scoring (TF-IDF + length normalisation) over English, Hindi and Telugu fields, plus bilingual **concept groups** (e.g. "scholarship" ↔ "छात्रवृत्ति" ↔ "స్కాలర్‌షిప్"), bounded fuzzy matching for typos and a rerank pass — all local and deterministic. |
 | **Accessibility & voice** | Text size (Normal / Large / Extra large), **high-contrast** theme, keyboard-visible focus rings, reduced-motion support, per-message **Read aloud / Stop**, voice picker, speaking-speed slider and a test-voice button — preferences saved per device and applied on every page. |
@@ -33,7 +36,7 @@ Built as a GALE capstone starter pack: **9 schemes** across **6 categories** (Ed
 
 ## Tech stack
 
-- **Frontend:** React 18, TypeScript, Vite 5, React Router, React Three Fiber + Drei + three.js, lucide-react
+- **Frontend:** React 18, TypeScript, Vite 5, React Router, React Three Fiber + Drei + three.js, lucide-react, `qrcode-generator` (local SVG QR codes)
 - **Backend:** Node.js 24, Express 4, built-in `node:sqlite`, `jsonwebtoken`, `bcryptjs`, `zod`, `helmet`, `express-rate-limit`, `multer`
 - **Local AI (optional):** Ollama (`qwen2.5:7b`) for grounded answers with a RAG fallback, `faster-whisper` for speech-to-text with a demo fallback
 
@@ -81,14 +84,15 @@ The app is a **single Node web service**: Express serves both `/api/*` and the b
 
 | Target | What it does |
 | --- | --- |
-| **GitHub** | Source, issues and pull requests live at [gudupallyakshayareddy/sahayakai-3d](https://github.com/gudupallyakshayareddy/sahayakai-3d). Every push to `main` runs the [CI workflow](.github/workflows/ci.yml) — `npm ci`, type-check + production build, then a live API smoke test (config, Hindi schemes, eligibility wizard, guest auth, SSE chat, static frontend). |
+| **GitHub** | Source, issues and pull requests live at [gudupallyakshayareddy/sahayakai-3d](https://github.com/gudupallyakshayareddy/sahayakai-3d). Every push to `main` runs the [CI workflow](.github/workflows/ci.yml) — `npm ci`, type-check + production build, then a live API smoke test (config, Hindi schemes, eligibility wizard, guest auth, SSE chat, saved profile, application tracker, answer feedback, static frontend). |
 | **Render (one-click)** | The repo ships [`render.yaml`](render.yaml), a Render Blueprint that creates a free Node 24 web service with `npm ci && npm run build`, `npm start`, health check `/api/config`, generated `JWT_SECRET`, `TRUST_PROXY=1` and `DEMO_MODE=true`. Click **Deploy to Render** above, or use *New + → Blueprint* in the Render dashboard and pick this repo. |
 | **Other hosts (Railway, Fly.io, VPS)** | Build `npm ci && npm run build`, start `npm start` (`PORT` is respected), Node **24+** required (`node:sqlite`). Set `JWT_SECRET` and `TRUST_PROXY=1` when behind a proxy. |
 
 **Free-instance notes**
 
 - Ollama and faster-whisper are not installed on the host, so answers and voice use the built-in **demo fallbacks** — keep `DEMO_MODE=true` (as in `render.yaml`) for the hosted demo to work without local AI.
-- The hosted filesystem is ephemeral: SQLite accounts and saved chats reset on restart/redeploy.
+- The hosted filesystem is ephemeral: SQLite accounts, saved chats, tracked applications, saved eligibility profiles and answer feedback reset on restart/redeploy.
+- The tracker, saved profile, recommendations, sharing/QR and feedback are all built on the bundled SQLite database and local code — no external API keys, paid services, Ollama or Whisper are needed for them to work on free Render.
 - To enable real **Continue with Google**, add `GOOGLE_CLIENT_ID` in the host's environment settings and register the deployed origin (e.g. `https://<service>.onrender.com`) as an Authorized JavaScript origin in Google Cloud Console.
 
 > **Why not GitHub Pages?** GitHub Pages hosts static files only — it cannot run the Express API, SQLite database, or SSE chat stream. Use Render (or any Node host) for a live demo, and GitHub for the source, CI and blueprint.
@@ -206,7 +210,19 @@ curl -X POST https://sahayakai-3d.onrender.com/api/eligibility \
 
 - Request fields: `age` (0–120), `occupation` (`farmer`, `student`, `worker`, `artisan`, `business`, `salaried`, `homemaker`, `retired`, `unemployed`), `gender` (`male` | `female` | `other`), `area` (`rural` | `urban`), `annualIncome`, `hasAadhaar`, `hasBankAccount`, `epfoEsicMember`, `isTaxPayer`, `hasPuccaHouse`, `girlChildUnder10`, `language` (`en` | `hi` | `te`). Invalid payloads return `400` with a readable message.
 - Each result carries `status` (`eligible` | `likely` | `not_eligible`), rule-by-rule `checks` (`ok: true | false | null`, where `null` means "needs checking"), required `documents`, `topReason`, the official `url` and scheme metadata. Scheme names stay in English as in the scheme pack; rule checks, reasons and documents are localised.
-- The UI (`client/src/components/EligibilityWizard.tsx`) validates each step, remembers answers when you click *Change answers*, lets you filter by status, expand any scheme to see its rule check, jump to the Assistant with a pre-filled question, and download a plain-text report.
+- The UI (`client/src/components/EligibilityWizard.tsx`) validates each step, remembers answers when you click *Change answers*, lets you filter by status, expand any scheme to see its rule check, jump to the Assistant with a pre-filled question, share a WhatsApp summary, track eligible/likely schemes and download a plain-text report.
+- **Opt-in saved profile:** `PUT /api/eligibility/profile` stores the answers for the signed-in account (the UI asks before saving; the public `/api/eligibility` check stays stateless). When a saved profile exists the wizard returns straight to the results, shows a *Profile saved* chip and banner, offers *Update saved profile* after edits, and can remove the profile (`DELETE /api/eligibility/profile`). The Schemes tab then shows **Recommended for you** and an eligibility pill on every card.
+
+### Application Tracker (`/api/applications`)
+
+- A **personal checklist**, not a government registration system: the app never submits anything to an official portal. The UI and exported summary repeat that it is not an official government document.
+- Statuses: `interested`, `documents_ready`, `applied`, `under_review`, `approved`, `rejected`. Each entry stores `docsDone` (document indices so ticks stay aligned across EN/HI/TE), `applicationNumber`, `notes`, `appliedOn` and `reminderOn`; marking a scheme *Applied* auto-fills today's date when empty. Up to 60 tracked schemes per account.
+- Reminders banner lists overdue / due-today / due-soon follow-ups for non-final statuses. **Export my tracker** downloads a plain-text summary (status, next step, document ticks, dates, notes, portal links, not-official note) built by `buildApplicationsSummary()` in `client/src/lib/checklist.ts`.
+
+### Sharing, QR & answer feedback
+
+- `client/src/lib/share.ts` builds WhatsApp `wa.me` share links for a scheme (benefits, document count, portal link) and for eligibility results (counts + eligible/likely schemes with reasons), a clipboard helper with legacy fallback, and a self-contained SVG QR code for the official portal URL (rendered in `SchemeModal`, no network needed).
+- `POST /api/feedback` stores 👍 (`1`) / 👎 (`-1`) per assistant message for the signed-in user; sending `0` deletes it. The UI updates optimistically, reverts on error, and loads existing ratings on mount. Feedback is stored only for product insight — it does not change answers.
 
 ### Compare & printable checklist
 
@@ -256,6 +272,10 @@ curl -X POST https://sahayakai-3d.onrender.com/api/eligibility \
 | `POST` | `/api/chat/stream` | Bearer | SSE stream (`delta` … `done`) |
 | `POST` | `/api/transcribe` | Bearer | Audio upload → transcript (multipart `audio`) |
 | `GET/POST/DELETE` | `/api/sessions` · `/api/sessions/:id` | Bearer | Saved chats (messages include `matches`) |
+| `GET/PUT/DELETE` | `/api/eligibility/profile` | Bearer | Opt-in saved eligibility profile (validated with the same schema as `/api/eligibility`) |
+| `GET/POST` | `/api/applications` | Bearer | List / add (`{ schemeId }`; duplicate returns the existing entry) |
+| `PATCH/DELETE` | `/api/applications/:id` | Bearer | Update status, document ticks, dates, number, notes / remove |
+| `GET/POST` | `/api/feedback` | Bearer | List ratings / rate an assistant message (`{ messageId, rating: 1 \| -1 \| 0, query?, reply? }`) |
 
 ---
 
@@ -268,9 +288,9 @@ sahayakai-3d/
 │  └─ src/
 │     ├─ pages/          Landing, Auth, Home
 │     ├─ components/     HeroScene, CoreScene, SceneFallbacks, SceneBoundary, CountdownOverlay, SchemeModal,
-│     │                  EligibilityWizard, CompareModal, AccessibilityMenu
+│     │                  EligibilityWizard, ApplicationsTracker, CompareModal, AccessibilityMenu
 │     ├─ context/        Auth, Toast
-│     ├─ lib/            api, i18n (EN/HI/TE), i18n-advanced (new UI strings), voice, a11y, checklist, constants, theme
+│     ├─ lib/            api, i18n (EN/HI/TE), i18n-advanced (new UI strings), voice, a11y, checklist, share, constants, theme
 │     └─ styles*.css     tokens + landing + app styles
 ├─ server/
 │  ├─ index.js           Express app, Helmet, rate limits, SSE, routes
@@ -294,6 +314,8 @@ Data is stored in `server/data/` (SQLite) and uploaded voice clips in `server/up
 
 - The scheme pack is a curated **starter pack of 9 schemes** — always verify current rules on the official portals linked in each answer.
 - The Eligibility Wizard is a **guidance check, not an official decision**: its rules are simplified summaries of the scheme criteria, and the final decision is always made by the official portal.
+- The Application Tracker is a **personal checklist only** — it does not register, submit or track anything on a government portal, and its exports are not official documents. Real registration would need official portal APIs/OTP/eKYC.
+- Saved profiles and tracker entries are stored in the local SQLite database for the signed-in account and are wiped whenever the free Render service restarts.
 - Retrieval is lexical/hybrid (BM25 + concepts + fuzzy), not a neural embedding search — it is fast, deterministic and works offline, but a maintained scheme database + vector store would scale better for hundreds of schemes.
 - Demo replies (when Ollama is offline) are template-based and marked as such.
 - Spoken replies depend on the browser's installed voices; where no voice is available the app still shows the reply and falls back to the demo transcript for voice input.

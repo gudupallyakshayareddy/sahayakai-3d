@@ -31,7 +31,7 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
-      - name: API smoke test (config, localized schemes, eligibility wizard, guest auth, SSE chat)
+      - name: API smoke test (config, localized schemes, eligibility wizard, guest auth, SSE chat, tracker, profile, feedback)
         run: |
           set -euo pipefail
           node server/index.js > server.log 2>&1 &
@@ -85,6 +85,62 @@ jobs:
             if (!done.reply || !Array.isArray(done.matches) || done.matches.length === 0) process.exit(1);
             console.log('SSE done | reply chars:', done.reply.length, '| matches:', done.matches.map((m) => m.shortName).join(', '));
           "
+
+          echo "— saved eligibility profile (PUT/GET/DELETE)"
+          if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/applications)" != "401" ]; then
+            echo "expected 401 for unauthenticated /api/applications"; exit 1
+          fi
+          curl -fsS -X PUT http://127.0.0.1:8787/api/eligibility/profile \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"age":32,"gender":"female","occupation":"farmer","annualIncome":120000,"area":"rural","hasAadhaar":true,"hasBankAccount":true,"epfoEsicMember":false,"isTaxPayer":false,"hasPuccaHouse":false,"girlChildUnder10":true,"language":"en"}' > profile.json
+          node -e "
+            const j = JSON.parse(require('node:fs').readFileSync('profile.json', 'utf8'));
+            if (!j.profile || j.profile.age !== 32 || j.profile.occupation !== 'farmer' || !j.updatedAt) process.exit(1);
+            console.log('profile saved | age:', j.profile.age, '| occupation:', j.profile.occupation);
+          "
+          curl -fsS http://127.0.0.1:8787/api/eligibility/profile -H "Authorization: Bearer $TOKEN" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.profile||j.profile.annualIncome!==120000)process.exit(1);console.log('profile roundtrip ok')})"
+
+          echo "— application tracker (POST/PATCH/GET/DELETE)"
+          curl -fsS -X POST http://127.0.0.1:8787/api/applications \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"schemeId":"pm-kisan"}' > app.json
+          APP_ID=$(node -e "
+            const j = JSON.parse(require('node:fs').readFileSync('app.json', 'utf8'));
+            if (!j.application || j.application.status !== 'interested' || j.existed !== false) process.exit(1);
+            process.stdout.write(j.application.id);
+          ")
+          curl -fsS -X PATCH "http://127.0.0.1:8787/api/applications/$APP_ID" \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"status":"applied","docsDone":[0,2],"applicationNumber":"CI-001","reminderOn":"2026-12-31"}' > app-patch.json
+          node -e "
+            const j = JSON.parse(require('node:fs').readFileSync('app-patch.json', 'utf8'));
+            const a = j.application;
+            if (!a || a.status !== 'applied' || JSON.stringify(a.docsDone) !== '[0,2]' || a.applicationNumber !== 'CI-001' || a.reminderOn !== '2026-12-31') process.exit(1);
+            console.log('tracker update ok | status:', a.status, '| docsDone:', JSON.stringify(a.docsDone));
+          "
+          if [ "$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "http://127.0.0.1:8787/api/applications/$APP_ID" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"status":"bogus"}')" != "400" ]; then
+            echo "expected 400 for invalid status"; exit 1
+          fi
+          curl -fsS http://127.0.0.1:8787/api/applications -H "Authorization: Bearer $TOKEN" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!Array.isArray(j.applications)||j.applications.length!==1)process.exit(1);console.log('tracker list ok | count:',j.applications.length)})"
+          curl -fsS -X DELETE "http://127.0.0.1:8787/api/applications/$APP_ID" -H "Authorization: Bearer $TOKEN" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(j.ok!==true)process.exit(1);console.log('tracker delete ok')})"
+          curl -fsS -X DELETE http://127.0.0.1:8787/api/eligibility/profile -H "Authorization: Bearer $TOKEN" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(j.ok!==true)process.exit(1);console.log('profile delete ok')})"
+
+          echo "— answer feedback (POST upsert/clear + GET)"
+          curl -fsS -X POST http://127.0.0.1:8787/api/feedback \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"messageId":"ci-msg-1","rating":1,"query":"farmer schemes","reply":"PM-KISAN"}' \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(j.rating!==1)process.exit(1);console.log('feedback up ok')})"
+          curl -fsS -X POST http://127.0.0.1:8787/api/feedback \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"messageId":"ci-msg-1","rating":-1}' > /dev/null
+          curl -fsS http://127.0.0.1:8787/api/feedback -H "Authorization: Bearer $TOKEN" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!Array.isArray(j.feedback)||j.feedback.length!==1||j.feedback[0].rating!==-1)process.exit(1);console.log('feedback upsert ok')})"
+          curl -fsS -X POST http://127.0.0.1:8787/api/feedback \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"messageId":"ci-msg-1","rating":0}' > /dev/null
+          curl -fsS http://127.0.0.1:8787/api/feedback -H "Authorization: Bearer $TOKEN" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(j.feedback.length!==0)process.exit(1);console.log('feedback clear ok')})"
 
           echo "— static frontend (dist/)"
           curl -fsS http://127.0.0.1:8787/ | grep -q 'id="root"'

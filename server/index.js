@@ -128,6 +128,55 @@ const sessionSchema = z.object({
   nodes: z.array(z.object({ id: z.string(), label: z.string(), group: z.string() })).max(40).optional().default([]),
 });
 
+// ---------- application tracker / saved profile / answer feedback ----------
+const APPLICATION_STATUSES = ['interested', 'documents_ready', 'applied', 'under_review', 'approved', 'rejected'];
+const isoDateOrEmpty = z
+  .string()
+  .trim()
+  .max(10)
+  .regex(/^(\d{4}-\d{2}-\d{2})?$/, 'Dates must use YYYY-MM-DD');
+const applicationCreateSchema = z.object({
+  schemeId: z.string().trim().min(1, 'Choose a scheme').max(60),
+});
+const applicationPatchSchema = z
+  .object({
+    status: z.enum(APPLICATION_STATUSES).optional(),
+    docsDone: z.array(z.number().int().min(0).max(30)).max(30).optional(),
+    applicationNumber: z.string().trim().max(60).optional(),
+    notes: z.string().trim().max(1000).optional(),
+    appliedOn: isoDateOrEmpty.optional(),
+    reminderOn: isoDateOrEmpty.optional(),
+  })
+  .refine((b) => Object.keys(b).length > 0, 'No valid fields to update');
+const feedbackSchema = z.object({
+  messageId: z.string().trim().min(1).max(80),
+  rating: z.union([z.literal(1), z.literal(-1), z.literal(0)]),
+  query: z.string().trim().max(500).optional().default(''),
+  reply: z.string().trim().max(2500).optional().default(''),
+});
+
+function rowToApplication(row) {
+  let docsDone = [];
+  try {
+    const parsed = JSON.parse(row.docs_done_json || '[]');
+    if (Array.isArray(parsed)) docsDone = parsed.filter((n) => Number.isInteger(n) && n >= 0);
+  } catch {
+    docsDone = [];
+  }
+  return {
+    id: row.id,
+    schemeId: row.scheme_id,
+    status: APPLICATION_STATUSES.includes(row.status) ? row.status : 'interested',
+    docsDone,
+    applicationNumber: row.application_number || '',
+    notes: row.notes || '',
+    appliedOn: row.applied_on || '',
+    reminderOn: row.reminder_on || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function parseOrThrow(schema, data) {
   const r = schema.safeParse(data);
   if (!r.success) {
@@ -384,6 +433,129 @@ app.delete('/api/sessions/:id', authRequired, (req, res) => {
   if (!result.changes) return res.status(404).json({ error: 'Saved chat not found.' });
   res.json({ ok: true });
 });
+
+// ---------- saved eligibility profile (opt-in, per user) ----------
+app.get('/api/eligibility/profile', authRequired, (req, res) => {
+  const row = db.prepare('SELECT profile_json, updated_at FROM eligibility_profiles WHERE user_id = ?').get(req.user.id);
+  let profile = null;
+  if (row) {
+    try {
+      const parsed = eligibilitySchema.safeParse(JSON.parse(row.profile_json));
+      if (parsed.success) profile = parsed.data;
+    } catch {
+      profile = null;
+    }
+  }
+  res.json({ profile, updatedAt: row ? row.updated_at : null });
+});
+
+app.put('/api/eligibility/profile', authRequired, asyncRoute(async (req, res) => {
+  const profile = parseOrThrow(eligibilitySchema, req.body);
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO eligibility_profiles (user_id, profile_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET profile_json = excluded.profile_json, updated_at = excluded.updated_at`
+  ).run(req.user.id, JSON.stringify(profile), now);
+  res.json({ profile, updatedAt: now });
+}));
+
+app.delete('/api/eligibility/profile', authRequired, (req, res) => {
+  db.prepare('DELETE FROM eligibility_profiles WHERE user_id = ?').run(req.user.id);
+  res.json({ ok: true });
+});
+
+// ---------- application tracker (personal checklist — not a government submission) ----------
+app.get('/api/applications', authRequired, (req, res) => {
+  const rows = db
+    .prepare('SELECT * FROM applications WHERE user_id = ? ORDER BY updated_at DESC, created_at DESC LIMIT 100')
+    .all(req.user.id);
+  res.json({ applications: rows.map(rowToApplication) });
+});
+
+app.post('/api/applications', authRequired, asyncRoute(async (req, res) => {
+  const { schemeId } = parseOrThrow(applicationCreateSchema, req.body);
+  if (!SCHEMES.some((s) => s.id === schemeId)) return res.status(404).json({ error: 'Scheme not found.' });
+  const existing = db.prepare('SELECT * FROM applications WHERE user_id = ? AND scheme_id = ?').get(req.user.id, schemeId);
+  if (existing) return res.json({ application: rowToApplication(existing), existed: true });
+  const countRow = db.prepare('SELECT COUNT(*) AS n FROM applications WHERE user_id = ?').get(req.user.id);
+  if ((countRow?.n || 0) >= 60) return res.status(400).json({ error: 'You can track up to 60 schemes. Remove one to add another.' });
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO applications (id, user_id, scheme_id, status, docs_done_json, application_number, notes, applied_on, reminder_on, created_at, updated_at)
+     VALUES (?, ?, ?, 'interested', '[]', '', '', '', '', ?, ?)`
+  ).run(id, req.user.id, schemeId, now, now);
+  const row = db.prepare('SELECT * FROM applications WHERE id = ?').get(id);
+  res.status(201).json({ application: rowToApplication(row), existed: false });
+}));
+
+app.patch('/api/applications/:id', authRequired, asyncRoute(async (req, res) => {
+  const existing = db.prepare('SELECT * FROM applications WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  if (!existing) return res.status(404).json({ error: 'Application not found.' });
+  const body = parseOrThrow(applicationPatchSchema, req.body);
+  const updates = [];
+  const params = [];
+  if (body.status !== undefined) {
+    updates.push('status = ?');
+    params.push(body.status);
+  }
+  if (body.docsDone !== undefined) {
+    updates.push('docs_done_json = ?');
+    params.push(JSON.stringify([...new Set(body.docsDone)].sort((a, b) => a - b)));
+  }
+  if (body.applicationNumber !== undefined) {
+    updates.push('application_number = ?');
+    params.push(body.applicationNumber);
+  }
+  if (body.notes !== undefined) {
+    updates.push('notes = ?');
+    params.push(body.notes);
+  }
+  if (body.appliedOn !== undefined) {
+    updates.push('applied_on = ?');
+    params.push(body.appliedOn);
+  }
+  if (body.reminderOn !== undefined) {
+    updates.push('reminder_on = ?');
+    params.push(body.reminderOn);
+  }
+  const now = new Date().toISOString();
+  updates.push('updated_at = ?');
+  params.push(now, req.params.id, req.user.id);
+  db.prepare(`UPDATE applications SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`).run(...params);
+  const row = db.prepare('SELECT * FROM applications WHERE id = ?').get(req.params.id);
+  res.json({ application: rowToApplication(row) });
+}));
+
+app.delete('/api/applications/:id', authRequired, (req, res) => {
+  const result = db.prepare('DELETE FROM applications WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+  if (!result.changes) return res.status(404).json({ error: 'Application not found.' });
+  res.json({ ok: true });
+});
+
+// ---------- answer feedback (thumbs up / down) ----------
+app.get('/api/feedback', authRequired, (req, res) => {
+  const rows = db
+    .prepare('SELECT message_id, rating FROM answer_feedback WHERE user_id = ? ORDER BY updated_at DESC LIMIT 500')
+    .all(req.user.id);
+  res.json({ feedback: rows.map((r) => ({ messageId: r.message_id, rating: r.rating === 1 ? 1 : -1 })) });
+});
+
+app.post('/api/feedback', authRequired, asyncRoute(async (req, res) => {
+  const body = parseOrThrow(feedbackSchema, req.body);
+  if (body.rating === 0) {
+    db.prepare('DELETE FROM answer_feedback WHERE user_id = ? AND message_id = ?').run(req.user.id, body.messageId);
+    return res.json({ ok: true, rating: 0 });
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO answer_feedback (id, user_id, message_id, rating, query, reply, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, message_id) DO UPDATE SET
+       rating = excluded.rating, query = excluded.query, reply = excluded.reply, updated_at = excluded.updated_at`
+  ).run(crypto.randomUUID(), req.user.id, body.messageId, body.rating, body.query, body.reply, now, now);
+  res.json({ ok: true, rating: body.rating });
+}));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 

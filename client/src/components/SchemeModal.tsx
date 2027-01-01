@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   X,
   ExternalLink,
@@ -10,17 +10,28 @@ import {
   Sparkles,
   CalendarClock,
   Info,
+  Share2,
+  Link2,
+  Check,
+  Bookmark,
+  BookmarkCheck,
+  BookmarkPlus,
 } from 'lucide-react';
 import type { Scheme } from '../lib/api';
 import { CATEGORIES, categoryColor } from '../lib/constants';
 import type { TFunction } from '../lib/i18n';
+import type { AdvT } from '../lib/i18n-advanced';
+import { buildSchemeShareText, copyText, qrSvg, whatsappUrl } from '../lib/share';
 import { useToast } from '../context/ToastContext';
 
 interface Props {
   scheme: Scheme | null;
   onClose: () => void;
   t: TFunction;
+  ta: AdvT;
   onAsk?: (scheme: Scheme) => void;
+  onTrack?: (scheme: Scheme) => void;
+  tracked?: boolean;
 }
 
 function buildChecklist(scheme: Scheme, t: TFunction): string {
@@ -54,9 +65,11 @@ function buildChecklist(scheme: Scheme, t: TFunction): string {
   return '\uFEFF' + parts.join('\r\n');
 }
 
-export default function SchemeModal({ scheme, onClose, t, onAsk }: Props) {
+export default function SchemeModal({ scheme, onClose, t, ta, onAsk, onTrack, tracked }: Props) {
   const { toast } = useToast();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!scheme) return;
@@ -72,6 +85,17 @@ export default function SchemeModal({ scheme, onClose, t, onAsk }: Props) {
       document.body.style.overflow = prev;
     };
   }, [scheme, onClose]);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [scheme?.id]);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    []
+  );
 
   if (!scheme) return null;
 
@@ -100,6 +124,20 @@ export default function SchemeModal({ scheme, onClose, t, onAsk }: Props) {
   const ask = () => {
     if (!onAsk) return;
     onAsk(scheme);
+  };
+
+  const shareText = buildSchemeShareText(scheme, ta);
+
+  const copyLink = async () => {
+    const ok = await copyText(scheme.url);
+    if (!ok) {
+      toast(ta('share.copyFailed'), 'error');
+      return;
+    }
+    setCopied(true);
+    toast(ta('share.linkCopied'), 'success');
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
   };
 
   return (
@@ -177,6 +215,39 @@ export default function SchemeModal({ scheme, onClose, t, onAsk }: Props) {
             <span className="sm-meta-item sm-meta-url">{scheme.url.replace(/^https?:\/\//, '')}</span>
           </div>
 
+          <section className="sm-share" aria-label={ta('share.title')}>
+            <div className="sm-share-row">
+              <span className="sm-share-label">
+                <Share2 size={15} /> {ta('share.title')}
+              </span>
+              <div className="sm-share-actions">
+                <a
+                  className="btn btn-outline btn-sm sm-share-wa"
+                  href={whatsappUrl(shareText)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <MessageCircle size={15} /> {ta('share.whatsapp')}
+                </a>
+                <button type="button" className="btn btn-outline btn-sm sm-copy-btn" onClick={() => void copyLink()}>
+                  {copied ? <Check size={15} /> : <Link2 size={15} />} {copied ? ta('share.copied') : ta('share.copy')}
+                </button>
+              </div>
+            </div>
+            <div className="sm-qr">
+              <div
+                className="sm-qr-box"
+                role="img"
+                aria-label={ta('share.qr')}
+                dangerouslySetInnerHTML={{ __html: qrSvg(scheme.url) }}
+              />
+              <div className="sm-qr-text">
+                <strong>{ta('share.qr')}</strong>
+                <p>{ta('share.qrHint')}</p>
+              </div>
+            </div>
+          </section>
+
           <p className="sm-note">
             <Info size={15} /> {t('sm.note')}
           </p>
@@ -189,6 +260,17 @@ export default function SchemeModal({ scheme, onClose, t, onAsk }: Props) {
           <button type="button" className="btn btn-outline btn-sm" onClick={download}>
             <Download size={16} /> {t('sm.download')}
           </button>
+          {onTrack && (
+            <button
+              type="button"
+              className={`btn btn-outline btn-sm sm-track-btn${tracked ? ' is-on' : ''}`}
+              onClick={() => onTrack(scheme)}
+              aria-pressed={Boolean(tracked)}
+            >
+              {tracked ? <BookmarkCheck size={16} /> : <BookmarkPlus size={16} />}{' '}
+              {tracked ? ta('app.openTracker') : ta('app.trackThis')}
+            </button>
+          )}
           {onAsk && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={ask}>
               <MessageCircle size={16} /> {t('sm.ask')}

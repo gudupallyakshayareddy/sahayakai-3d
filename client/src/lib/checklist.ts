@@ -1,7 +1,7 @@
-import type { Language, Scheme } from './api';
+import { APPLICATION_STATUSES, type Language, type Scheme, type TrackedApplication } from './api';
 import { CATEGORIES } from './constants';
 import type { TFunction } from './i18n';
-import type { AdvT } from './i18n-advanced';
+import type { AdvKey, AdvT } from './i18n-advanced';
 
 export function downloadTextFile(filename: string, text: string, withBom = true) {
   const blob = new Blob([withBom ? '\uFEFF' + text : text], { type: 'text/plain;charset=utf-8' });
@@ -76,6 +76,61 @@ export function buildCompareChecklist(schemes: Scheme[], ta: AdvT, t: TFunction,
   });
 
   parts.push(ta('cmp.exportNote'));
+  return parts.join('\r\n');
+}
+
+/**
+ * Plain-text summary of the citizen's personal application tracker.
+ * Clearly marked as a personal checklist — never an official government document.
+ */
+export function buildApplicationsSummary(
+  applications: TrackedApplication[],
+  schemes: Scheme[],
+  ta: AdvT,
+  lang: Language
+): string {
+  const line = '='.repeat(64);
+  const date = new Date().toLocaleDateString(locale(lang), { day: 'numeric', month: 'long', year: 'numeric' });
+  const parts: string[] = [
+    `SAHAYAKAI 3D  |  ${ta('app.exportTitle').toUpperCase()}`,
+    date,
+    line,
+    ta('app.notOfficial'),
+    '',
+  ];
+
+  const counts: Record<string, number> = {};
+  applications.forEach((a) => {
+    counts[a.status] = (counts[a.status] || 0) + 1;
+  });
+  parts.push(
+    `${ta('app.all')}: ${applications.length}  |  ` +
+      APPLICATION_STATUSES.map((st) => `${ta(`app.status.${st}` as AdvKey)}: ${counts[st] || 0}`).join('  |  '),
+    line,
+    ''
+  );
+
+  applications.forEach((a, idx) => {
+    const scheme = schemes.find((s) => s.id === a.schemeId);
+    const docs = scheme?.documents || [];
+    const done = new Set(a.docsDone);
+    const doneCount = docs.reduce((n, _, i) => n + (done.has(i) ? 1 : 0), 0);
+    parts.push(`${idx + 1}. ${scheme?.name || a.schemeId}`);
+    parts.push(`   ${ta('app.statusLabel')}: ${ta(`app.status.${a.status}` as AdvKey)}`);
+    parts.push(`   ${ta(`app.next.${a.status}` as AdvKey)}`);
+    if (docs.length) {
+      parts.push(`   ${ta('app.docsProgress', { done: doneCount, total: docs.length })}`);
+      docs.forEach((d, i) => parts.push(`     [${done.has(i) ? 'x' : ' '}] ${d}`));
+    }
+    if (a.applicationNumber) parts.push(`   ${ta('app.appNumber')}: ${a.applicationNumber}`);
+    if (a.appliedOn) parts.push(`   ${ta('app.appliedOn')}: ${a.appliedOn}`);
+    if (a.reminderOn) parts.push(`   ${ta('app.reminderOn')}: ${a.reminderOn}`);
+    if (a.notes) parts.push(`   ${ta('app.notes')}: ${a.notes.replace(/\r?\n/g, '\n     ')}`);
+    if (scheme?.url) parts.push(`   ${ta('app.openPortal')}: ${scheme.url}`);
+    parts.push('');
+  });
+
+  parts.push(line, ta('app.notOfficial'), ta('app.exportNote'));
   return parts.join('\r\n');
 }
 

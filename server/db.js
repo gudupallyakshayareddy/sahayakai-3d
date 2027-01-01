@@ -37,6 +37,50 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, updated_at);
+
+  -- Application tracker: one row per (user, scheme). This is a personal checklist
+  -- and status tracker; it does not submit anything to a government portal.
+  CREATE TABLE IF NOT EXISTS applications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    scheme_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'interested',
+    docs_done_json TEXT NOT NULL DEFAULT '[]',
+    application_number TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    applied_on TEXT NOT NULL DEFAULT '',
+    reminder_on TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (user_id, scheme_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_applications_user ON applications(user_id, updated_at);
+
+  -- Saved eligibility profile (opt-in) so the wizard and recommendations re-run automatically.
+  CREATE TABLE IF NOT EXISTS eligibility_profiles (
+    user_id TEXT PRIMARY KEY,
+    profile_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  -- Thumbs up / down on assistant answers (one per user per message).
+  CREATE TABLE IF NOT EXISTS answer_feedback (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    query TEXT NOT NULL DEFAULT '',
+    reply TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (user_id, message_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_feedback_user ON answer_feedback(user_id, updated_at);
 `);
 
 export default db;

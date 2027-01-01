@@ -878,6 +878,7 @@ export default function Landing() {
         scheme={schemeOpen ? schemes.find((s) => s.id === schemeOpen.id) ?? schemeOpen : null}
         onClose={() => setSchemeOpen(null)}
         t={t}
+        ta={ta}
       />
     </div>
   );

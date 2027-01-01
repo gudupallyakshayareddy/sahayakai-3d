@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  BookmarkCheck,
+  BookmarkPlus,
   Check,
   CircleCheck,
   CircleHelp,
@@ -33,12 +35,19 @@ import {
 } from '../lib/api';
 import type { AdvKey, AdvT } from '../lib/i18n-advanced';
 import { downloadTextFile } from '../lib/checklist';
+import { buildEligibilityShareText, sameProfile, whatsappUrl } from '../lib/share';
 import { useToast } from '../context/ToastContext';
 
 interface Props {
   lang: Language;
   ta: AdvT;
   onAsk: (schemeId: string) => void;
+  savedProfile: EligibilityInput | null;
+  savedProfileLoaded: boolean;
+  onSaveProfile: (profile: EligibilityInput) => Promise<boolean>;
+  onRemoveProfile: () => Promise<boolean>;
+  trackedIds: string[];
+  onTrack: (schemeId: string) => void | Promise<boolean>;
 }
 
 interface Flags {
@@ -91,7 +100,17 @@ function StatusIcon({ status, size = 16 }: { status: EligibilityStatus; size?: n
   return <CircleX size={size} />;
 }
 
-export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
+export default function EligibilityWizard({
+  lang,
+  ta,
+  onAsk,
+  savedProfile,
+  savedProfileLoaded,
+  onSaveProfile,
+  onRemoveProfile,
+  trackedIds,
+  onTrack,
+}: Props) {
   const { toast } = useToast();
   const [step, setStep] = useState(0);
   const [age, setAge] = useState('');
@@ -107,11 +126,15 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<'all' | EligibilityStatus>('all');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [removingProfile, setRemovingProfile] = useState(false);
 
   const lastInputRef = useRef<EligibilityInput | null>(null);
   const taRef = useRef(ta);
   taRef.current = ta;
   const reqSeqRef = useRef(0);
+  const hydratedRef = useRef(false);
+  const touchedRef = useRef(false);
 
   const runCheck = useCallback(async (input: EligibilityInput) => {
     const seq = ++reqSeqRef.current;
@@ -142,6 +165,33 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
     void runCheck({ ...prev, language: lang });
   }, [lang, runCheck]);
 
+  // Opt-in saved profile: prefill the answers and jump straight to the results once on mount.
+  useEffect(() => {
+    if (!savedProfileLoaded || hydratedRef.current) return;
+    hydratedRef.current = true;
+    if (!savedProfile || touchedRef.current) return;
+    setAge(String(savedProfile.age));
+    setGender(savedProfile.gender);
+    setOccupation(savedProfile.occupation);
+    setArea(savedProfile.area);
+    setIncome(String(savedProfile.annualIncome));
+    setFlags({
+      epfoEsicMember: savedProfile.epfoEsicMember,
+      isTaxPayer: savedProfile.isTaxPayer,
+      hasAadhaar: savedProfile.hasAadhaar,
+      hasBankAccount: savedProfile.hasBankAccount,
+      hasPuccaHouse: savedProfile.hasPuccaHouse,
+      girlChildUnder10: savedProfile.girlChildUnder10,
+    });
+    setFormErr('');
+    setError('');
+    setResult(null);
+    setOpenId(null);
+    setFilter('all');
+    setStep(3);
+    void runCheck({ ...savedProfile, language: lang });
+  }, [savedProfileLoaded, savedProfile, lang, runCheck]);
+
   const validateBasics = (): string => {
     const n = Number(age);
     if (age.trim() === '' || !Number.isInteger(n) || n < 0 || n > 120) return ta('el.ageErr');
@@ -152,6 +202,7 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
   };
 
   const next = () => {
+    touchedRef.current = true;
     if (step === 0) {
       const n = Number(age);
       if (age.trim() === '' || !Number.isInteger(n) || n < 0 || n > 120) {
@@ -178,12 +229,14 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
   };
 
   const back = () => {
+    touchedRef.current = true;
     setFormErr('');
     setStep((s) => Math.max(0, s - 1));
   };
 
   const goStep = (i: number) => {
     if (i === step || i > step) return;
+    touchedRef.current = true;
     setFormErr('');
     if (step === 3) {
       // Going back to edit answers invalidates the old result until it is re-submitted.
@@ -195,6 +248,7 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
   };
 
   const submit = () => {
+    touchedRef.current = true;
     const err = validateBasics();
     if (err) {
       setFormErr(err);
@@ -221,6 +275,7 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
   };
 
   const changeAnswers = () => {
+    touchedRef.current = true;
     setResult(null);
     setOpenId(null);
     setError('');
@@ -291,9 +346,55 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
     toast(ta('el.reportDownloaded'), 'success');
   };
 
+  const saveProfile = async () => {
+    if (!currentProfile || savingProfile) return;
+    setSavingProfile(true);
+    try {
+      const ok = await onSaveProfile(currentProfile);
+      toast(ok ? ta('el.profileSavedToast') : ta('el.savedErr'), ok ? 'success' : 'error');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const removeProfile = async () => {
+    if (removingProfile) return;
+    if (!window.confirm(ta('el.removeProfileConfirm'))) return;
+    setRemovingProfile(true);
+    try {
+      const ok = await onRemoveProfile();
+      toast(ok ? ta('el.profileRemovedToast') : ta('el.savedErr'), ok ? 'success' : 'error');
+    } finally {
+      setRemovingProfile(false);
+    }
+  };
+
   const counts = result?.counts ?? { eligible: 0, likely: 0, notEligible: 0 };
   const filtered = result ? result.results.filter((r) => filter === 'all' || r.status === filter) : [];
   const shownIncome = income.trim() === '' ? 0 : Number(income);
+
+  const ageNum = Number(age);
+  const incomeNum = income.trim() === '' ? 0 : Number(income);
+  const currentProfile: EligibilityInput | null =
+    age.trim() !== '' &&
+    Number.isInteger(ageNum) &&
+    ageNum >= 0 &&
+    ageNum <= 120 &&
+    occupation !== '' &&
+    Number.isFinite(incomeNum) &&
+    incomeNum >= 0
+      ? {
+          age: ageNum,
+          gender,
+          occupation: occupation as Occupation,
+          annualIncome: incomeNum,
+          area,
+          ...flags,
+          language: lang,
+        }
+      : null;
+  const matchesSaved = Boolean(savedProfile && currentProfile && sameProfile(currentProfile, savedProfile));
+  const shareHref = result ? whatsappUrl(buildEligibilityShareText(result, lang, ta)) : '#';
 
   const filters: ['all' | EligibilityStatus, string, number][] = [
     ['all', ta('el.all'), result?.results.length ?? 0],
@@ -354,6 +455,7 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
                     max={120}
                     value={age}
                     onChange={(e) => {
+                      touchedRef.current = true;
                       setAge(e.target.value);
                       setFormErr('');
                     }}
@@ -408,6 +510,7 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
                     type="button"
                     className={`el-occ${occupation === o ? ' is-active' : ''}`}
                     onClick={() => {
+                      touchedRef.current = true;
                       setOccupation(o);
                       setFormErr('');
                     }}
@@ -456,6 +559,7 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
                   max={100000000}
                   value={income}
                   onChange={(e) => {
+                    touchedRef.current = true;
                     setIncome(e.target.value);
                     setFormErr('');
                   }}
@@ -617,10 +721,66 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
                     <button type="button" className="btn btn-outline btn-sm" onClick={changeAnswers}>
                       <RotateCcw size={14} /> {ta('el.again')}
                     </button>
+                    <a
+                      className="btn btn-outline btn-sm el-share-wa"
+                      href={shareHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <MessageCircle size={15} /> {ta('el.shareSummary')}
+                    </a>
                     <button type="button" className="btn btn-primary btn-sm" onClick={downloadReport}>
                       <Download size={15} /> {ta('el.download')}
                     </button>
                   </div>
+                </div>
+
+                {savedProfile && matchesSaved && (
+                  <div className="el-saved-banner" role="status">
+                    <BookmarkCheck size={15} />
+                    <span>{ta('el.savedBanner')}</span>
+                  </div>
+                )}
+
+                <div className="el-saved-row">
+                  {savedProfile ? (
+                    <>
+                      <span className="el-saved-chip">
+                        <BookmarkCheck size={14} /> {ta('el.savedChip')}
+                        <button
+                          type="button"
+                          className="el-saved-chip-x"
+                          onClick={() => void removeProfile()}
+                          aria-label={ta('el.removeProfile')}
+                          title={ta('el.removeProfile')}
+                          disabled={removingProfile}
+                        >
+                          {removingProfile ? <Loader2 size={12} className="spin" /> : <X size={13} />}
+                        </button>
+                      </span>
+                      {!matchesSaved && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm el-save-profile-btn"
+                          onClick={() => void saveProfile()}
+                          disabled={savingProfile || !currentProfile}
+                        >
+                          {savingProfile ? <Loader2 size={14} className="spin" /> : <BookmarkCheck size={14} />}{' '}
+                          {ta('el.updateProfile')}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm el-save-profile-btn"
+                      onClick={() => void saveProfile()}
+                      disabled={savingProfile || !currentProfile}
+                    >
+                      {savingProfile ? <Loader2 size={14} className="spin" /> : <BookmarkPlus size={14} />}{' '}
+                      {ta('el.saveProfile')}
+                    </button>
+                  )}
                 </div>
 
                 {loading && (
@@ -690,6 +850,19 @@ export default function EligibilityWizard({ lang, ta, onAsk }: Props) {
                             >
                               {isOpen ? <EyeOff size={15} /> : <Eye size={15} />} {isOpen ? ta('el.hideDetails') : ta('el.showDetails')}
                             </button>
+                            {r.status !== 'not_eligible' && (
+                              <button
+                                type="button"
+                                className={`btn btn-outline btn-sm el-track-btn${trackedIds.includes(r.schemeId) ? ' is-on' : ''}`}
+                                onClick={() => void onTrack(r.schemeId)}
+                                disabled={trackedIds.includes(r.schemeId)}
+                                aria-label={`${trackedIds.includes(r.schemeId) ? ta('app.tracked') : ta('app.track')}: ${r.shortName}`}
+                                aria-pressed={trackedIds.includes(r.schemeId)}
+                              >
+                                {trackedIds.includes(r.schemeId) ? <BookmarkCheck size={15} /> : <BookmarkPlus size={15} />}{' '}
+                                {trackedIds.includes(r.schemeId) ? ta('app.tracked') : ta('app.track')}
+                              </button>
+                            )}
                             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onAsk(r.schemeId)}>
                               <MessageCircle size={15} /> {ta('el.ask')}
                             </button>
